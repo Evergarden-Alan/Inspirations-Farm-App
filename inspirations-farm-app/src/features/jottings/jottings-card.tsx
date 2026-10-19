@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { Clock, Check, Footprints, ImagePlus, Lightbulb, Loader2, NotebookPen } from "lucide-react";
+import { Clock, Check, ImagePlus, Lightbulb, Loader2, NotebookPen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -10,7 +10,6 @@ import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { parseDailyNotes, type DailyNote } from "@/lib/markdown-utils";
 import { compressImage } from "@/lib/image-compress";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
-import { toast } from "@/components/app-shell/toast";
 
 interface JottingsCardProps {
   initialNotes?: {
@@ -46,7 +45,6 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
-  const [mode, setMode] = useState<"jottings" | "behavior">("jottings");
   const date = getLogicalBeijingDateString();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -103,14 +101,12 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           action: "addNote",
           date,
           content: text,
-          ...(mode === "behavior" ? { section: "behavior" } : {}),
         }),
       });
       const data = await res.json();
       if (data.ok) {
         setNoteText("");
         setNotes(parseDailyNotes(data.content));
-        if (mode === "behavior") toast.success("行为已记录 📌");
         window.dispatchEvent(
           new CustomEvent<DailyUpdatedDetail>("daily:updated", {
             detail: {
@@ -314,38 +310,12 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           onChange={handleFileChange}
         />
 
-        {/* Add note input — 杂记/记录 mode toggle (plan 02 §2 记录) */}
+        {/* Add note input */}
         <div className="border-t border-[var(--farm-line)]/70 pt-3">
-          <div className="mb-2 inline-flex rounded-lg border border-[var(--farm-line)] p-0.5">
-            <button
-              onClick={() => setMode("jottings")}
-              className={`flex min-h-[30px] items-center gap-1 rounded-md px-2.5 text-xs transition-colors ${
-                mode === "jottings"
-                  ? "bg-[var(--farm-green)] text-[var(--primary-foreground)]"
-                  : "text-[var(--farm-muted)] hover:text-[var(--farm-ink)]"
-              }`}
-            >
-              <NotebookPen className="h-3.5 w-3.5" />
-              杂记
-            </button>
-            <button
-              onClick={() => setMode("behavior")}
-              className={`flex min-h-[30px] items-center gap-1 rounded-md px-2.5 text-xs transition-colors ${
-                mode === "behavior"
-                  ? "bg-[var(--farm-green)] text-[var(--primary-foreground)]"
-                  : "text-[var(--farm-muted)] hover:text-[var(--farm-ink)]"
-              }`}
-            >
-              <Footprints className="h-3.5 w-3.5" />
-              记录
-            </button>
-          </div>
           <div className="flex items-center gap-2">
           <Clock className="h-4 w-4 flex-shrink-0 text-[var(--farm-muted)]" />
           <Textarea
-            placeholder={mode === "behavior"
-              ? "记一笔行为（📌 自动添加）..."
-              : "记一笔杂记...（Shift+Enter 换行）"}
+            placeholder="记一笔杂记...（Shift+Enter 换行）"
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
             onKeyDown={(e) => {
