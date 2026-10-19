@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
-import { CalendarDays, Settings, Sprout } from "lucide-react";
+import { CalendarDays, Sprout } from "lucide-react";
 
 import { CaptureFab } from "@/components/app-shell/capture-fab";
 import { LockScreen } from "@/components/app-shell/lock-screen";
@@ -71,15 +70,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
             </div>
-
-            <Link
-              href="/settings"
-              aria-label="打开设置"
-              title="设置"
-              className="grid size-10 shrink-0 place-items-center rounded-xl border border-[var(--farm-line)] bg-[var(--farm-paper)]/75 text-[var(--farm-muted)] transition-colors hover:border-[var(--farm-green)] hover:text-[var(--farm-green)] focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-[var(--farm-green-soft)]"
-            >
-              <Settings className="size-4" strokeWidth={1.8} />
-            </Link>
 
             <ThemeToggle />
           </div>

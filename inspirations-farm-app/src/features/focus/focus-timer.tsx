@@ -24,14 +24,11 @@ import {
   type FocusTimerState,
 } from "@/lib/focus-timer-state";
 import type { DailyTask } from "@/lib/github";
-import type { FocusAudioSnapshot } from "./focus-audio-controller";
 
 interface FocusTimerProps {
   task: DailyTask;
   targetLabels: string[];
   initialState: FocusTimerState;
-  focusAudio: FocusAudioSnapshot;
-  onFocusAudioToggle: () => void;
   onTimerStateChange: (state: FocusTimerState) => void;
   onComplete: (state: FocusTimerState) => Promise<boolean>;
   onFinished: () => void;
@@ -50,8 +47,6 @@ export function FocusTimer({
   task,
   targetLabels,
   initialState,
-  focusAudio,
-  onFocusAudioToggle,
   onTimerStateChange,
   onComplete,
   onFinished,
@@ -63,7 +58,6 @@ export function FocusTimer({
   const [isCompleting, setIsCompleting] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [confirmingAbort, setConfirmingAbort] = useState(false);
-  const [focusAudioRequested, setFocusAudioRequested] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const errorId = useId();
@@ -372,39 +366,6 @@ export function FocusTimer({
             收起后仍会继续计时，点击任务旁的计时按钮即可返回。
           </p>
         )}
-
-        {!confirmingAbort &&
-          focusAudio.configured === true &&
-          (focusAudio.phase !== "loading" || focusAudioRequested) && (
-            <div className="flex min-h-9 flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-[var(--farm-muted)]">
-              <button
-                type="button"
-                onClick={() => {
-                  setFocusAudioRequested(true);
-                  onFocusAudioToggle();
-                }}
-                disabled={isCompleting || timerState.isPaused || focusAudio.phase === "loading"}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 transition-colors hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)] disabled:cursor-not-allowed disabled:opacity-40"
-                aria-label={focusAudio.isPlaying ? "暂停环境音" : "播放环境音"}
-              >
-                {focusAudio.phase === "loading" ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : focusAudio.isPlaying ? (
-                  <Pause className="size-3.5" fill="currentColor" />
-                ) : (
-                  <Play className="size-3.5" fill="currentColor" />
-                )}
-                {focusAudio.phase === "loading"
-                  ? "正在准备环境音"
-                  : focusAudio.isPlaying
-                    ? "暂停环境音"
-                    : "播放环境音"}
-              </button>
-              {focusAudioRequested && focusAudio.phase === "error" && (
-                <span aria-live="polite">{focusAudio.message ?? "环境音暂不可用"}</span>
-              )}
-            </div>
-          )}
       </motion.div>
     </motion.div>,
     document.body
