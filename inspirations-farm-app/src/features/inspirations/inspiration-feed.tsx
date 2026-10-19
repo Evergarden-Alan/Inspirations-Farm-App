@@ -11,7 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getSurvivalLabel, getSurvivalColor } from "@/lib/time";
 import { apiFetch, AuthError } from "@/lib/api";
 import { toast } from "@/components/app-shell/toast";
-import { getBeijingDateString } from "@/lib/beijing-time";
+import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { VirtualizedList } from "@/components/virtualized-list";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
@@ -276,7 +276,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         body: JSON.stringify({
           ideaId: item.id,
           ideaTitle: item.title,
-          date: getBeijingDateString(),
+          date: getLogicalBeijingDateString(),
         }),
       });
       const data = await res.json();

@@ -27,6 +27,21 @@ export function getBeijingDateString(): string {
   return dateFormatter.format(new Date());
 }
 
+/** A logical day starts at 04:00 Beijing time and ends at the next 04:00.
+ *  Asia/Shanghai is a fixed UTC+8 offset with no DST, so subtracting exactly
+ *  four hours maps the 00:00–03:59 night window to the previous calendar date. */
+const DAY_START_OFFSET_MS = 4 * 3_600_000;
+
+/**
+ * Returns the logical day currently in effect (YYYY-MM-DD, Beijing time):
+ * the journal date the app reads and writes. Between midnight and 04:00
+ * this is still the previous calendar date. Accepts an injected Date so
+ * callers (and tests) can pin the moment.
+ */
+export function getLogicalBeijingDateString(now: Date = new Date()): string {
+  return formatBeijingDate(new Date(now.getTime() - DAY_START_OFFSET_MS));
+}
+
 /** Returns current Beijing datetime as YYYY-MM-DD HH:mm:ss */
 export function getBeijingDateTimeString(): string {
   const now = new Date();

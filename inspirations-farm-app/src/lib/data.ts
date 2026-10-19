@@ -11,11 +11,11 @@ import {
   listInspirationsWithContent,
   syncIdeasState,
 } from "@/lib/github";
-import { getBeijingDateString } from "@/lib/beijing-time";
+import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 
-/** Fetch today's daily journal (todos) from GitHub. */
+/** Fetch the daily journal (todos) for the logical day in effect from GitHub. */
 export async function getTodos() {
-  const date = getBeijingDateString();
+  const date = getLogicalBeijingDateString();
   return getDailyJournal(date);
 }
 

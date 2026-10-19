@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, AuthError } from "@/lib/api";
-import { getBeijingDateString } from "@/lib/beijing-time";
+import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { parseDailyNotes, type DailyNote } from "@/lib/markdown-utils";
 import { compressImage } from "@/lib/image-compress";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
@@ -47,7 +47,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const [error, setError] = useState<string | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [mode, setMode] = useState<"jottings" | "behavior">("jottings");
-  const date = getBeijingDateString();
+  const date = getLogicalBeijingDateString();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<{ time: string; text: string; occurrence: number } | null>(null);

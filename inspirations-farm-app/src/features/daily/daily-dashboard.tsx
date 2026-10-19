@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
 import { apiFetch, AuthError } from "@/lib/api";
-import { getBeijingDateString } from "@/lib/beijing-time";
+import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import {
   createTaskLocator,
   insertSubtaskLine,
@@ -140,7 +140,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   );
   const focusAudioRef = useRef<FocusAudioControllerHandle>(null);
   const recoveryCheckedRef = useRef(false);
-  const date = getBeijingDateString();
+  const date = getLogicalBeijingDateString();
 
   // ── Check for active timer on mount ─────────────────
   useEffect(() => {

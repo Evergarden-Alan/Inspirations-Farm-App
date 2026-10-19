@@ -9,7 +9,7 @@ import { LockScreen } from "@/components/app-shell/lock-screen";
 import { ThemeToggle } from "@/components/app-shell/theme-toggle";
 import { ToastContainer } from "@/components/app-shell/toast";
 import { hasPin } from "@/lib/api";
-import { getBeijingDateString } from "@/lib/beijing-time";
+import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { AppNav } from "./app-nav";
 
 /**
@@ -35,7 +35,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const today = getBeijingDateString();
+  const today = getLogicalBeijingDateString();
   const formattedDate = new Intl.DateTimeFormat("zh-CN", {
     month: "long",
     day: "numeric",
