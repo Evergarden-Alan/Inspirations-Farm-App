@@ -724,6 +724,18 @@ export function collectCodeLines(root: MdastRoot): Set<number> {
   return codeLines;
 }
 
+export function collectCodeRanges(root: MdastRoot): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  const visit = (node: AstNodeLike): void => {
+    if (node.type === "code" && node.position) {
+      ranges.push({ start: node.position.start.line, end: node.position.end.line });
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(root as AstNodeLike);
+  return ranges;
+}
+
 // ── Markdown line manipulation ─────────────────────────
 
 /** Append a patch line to the ## 追加记录 section of an inspiration body.
@@ -775,36 +787,26 @@ export function insertSubtaskLine(
   subtaskText: string
 ): string {
   const lines = content.split("\n");
-  // Code-block line set (1-based) so a task-like line inside a fenced/indented
-  // code block can't extend the subtree scan.
   const codeLines = collectCodeLines(parseMarkdownAst(content));
-  const parentIndentLen = parentTask.indent.length;
-  // Always indent subtasks one tab per level (top-level parent -> "\t",
-  // level-1 parent -> "\t\t"). This matches the rollover output's tab
-  // convention and avoids tab/space mixes when the parent was authored in
-  // Obsidian (tabs) vs the web app. Derived from indentLevel so the parent's
-  // raw tab/space characters don't leak into the child's indent.
   const subIndent = "\t".repeat(parentTask.indentLevel + 1);
   const newLine = `${subIndent}- [ ] ${subtaskText}`;
-
-  // Start from the parent line, scan forward to find the last subtask
   let insertAt = parentTask.lineNumber;
 
   for (let i = parentTask.lineNumber + 1; i < lines.length; i++) {
     const line = lines[i];
-    if (codeLines.has(i + 1)) break; // inside a code block → end of subtree
+    if (codeLines.has(i + 1)) break;
     const match = line.match(/^(\s*)[-+*]\s*\[/);
     if (match) {
-      // Task line — check if it's a deeper subtask
-      if (match[1].length > parentIndentLen) {
+      const level = calcIndent(match[1]).level;
+      if (level > parentTask.indentLevel) {
         insertAt = i;
       } else {
-        break; // back to same or shallower level — stop
+        break;
       }
     } else if (line.trim() === "") {
-      insertAt = i; // blank line — skip over it
+      continue;
     } else {
-      break; // non-task, non-blank line — stop
+      break;
     }
   }
 
