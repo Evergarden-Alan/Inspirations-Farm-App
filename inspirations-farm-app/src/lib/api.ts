@@ -1,9 +1,10 @@
 /**
  * Client-side fetch wrapper.
- * - Attaches x-app-pin header from localStorage on every request.
- * - Throws AuthError on 401 so the UI can show the lock screen.
+ * Uses the HttpOnly session cookie; on 401 clears page memory and performs
+ * a full navigation to the public login page.
  */
 
+import { clearAttachmentObjectUrls } from "./attachment-cache";
 import { captureError } from "./sentry";
 
 export class AuthError extends Error {
@@ -13,34 +14,24 @@ export class AuthError extends Error {
   }
 }
 
-function getPin(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("app_pin");
-}
+let redirectingToLogin = false;
 
-export function setPin(pin: string): void {
-  localStorage.setItem("app_pin", pin);
-}
-
-export function clearPin(): void {
-  localStorage.removeItem("app_pin");
-}
-
-export function hasPin(): boolean {
-  return !!getPin();
+function redirectToLogin(): void {
+  if (typeof window === "undefined" || redirectingToLogin) return;
+  if (window.location.pathname.startsWith("/login")) return;
+  redirectingToLogin = true;
+  const returnTo = `${window.location.pathname}${window.location.search}`;
+  // Full navigation is required to clear DOM, component state and blob URLs.
+  // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+  window.location.assign(`/login?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
 interface ApiFetchOptions extends RequestInit {
   retryOnNetworkError?: boolean;
 }
 
-export async function apiFetch(
-  url: string,
-  options: ApiFetchOptions = {}
-): Promise<Response> {
+export async function apiFetch(url: string, options: ApiFetchOptions = {}): Promise<Response> {
   const { retryOnNetworkError = true, ...requestOptions } = options;
-  // Retry on network errors (not on HTTP errors like 4xx/5xx).
-  // Useful for transient network issues, especially on mobile.
   const maxRetries = retryOnNetworkError ? 2 : 0;
   let lastError: Error | null = null;
 
@@ -48,51 +39,25 @@ export async function apiFetch(
     try {
       const res = await fetch(url, {
         ...requestOptions,
+        credentials: "same-origin",
         headers: {
-          // FormData bodies must NOT get a JSON content-type — the browser
-          // sets the multipart boundary itself. A forced header mangles it.
-          ...(requestOptions.body instanceof FormData
-            ? {}
-            : { "Content-Type": "application/json" }),
-          "x-app-pin": getPin() ?? "",
+          ...(requestOptions.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
           ...requestOptions.headers,
         },
       });
-
       if (res.status === 401) {
-        clearPin();
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("auth:expired"));
-        }
+        clearAttachmentObjectUrls();
+        redirectToLogin();
         throw new AuthError();
       }
-
       return res;
     } catch (err) {
-      // If AuthError, rethrow immediately (don't retry auth failures)
-      if (err instanceof AuthError) {
-        throw err;
-      }
-
+      if (err instanceof AuthError) throw err;
       lastError = err instanceof Error ? err : new Error("Network error");
-
-      // 上报到 Sentry（非 AuthError）
-      captureError(lastError, {
-        url,
-        attempt,
-        maxRetries,
-      });
-
-      // If this was the last attempt, throw
-      if (attempt === maxRetries) {
-        break;
-      }
-
-      // Exponential backoff: 200ms, 400ms
-      const delay = 200 * Math.pow(2, attempt);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      captureError(lastError, { url, attempt, maxRetries });
+      if (attempt === maxRetries) break;
+      await new Promise((resolve) => setTimeout(resolve, 200 * Math.pow(2, attempt)));
     }
   }
-
   throw lastError;
 }

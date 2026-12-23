@@ -1,39 +1,12 @@
-"use client";
-
-import { useEffect, useState } from "react";
 import { CalendarDays, Sprout } from "lucide-react";
 
 import { CaptureFab } from "@/components/app-shell/capture-fab";
-import { LockScreen } from "@/components/app-shell/lock-screen";
 import { ThemeToggle } from "@/components/app-shell/theme-toggle";
 import { ToastContainer } from "@/components/app-shell/toast";
-import { hasPin } from "@/lib/api";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { AppNav } from "./app-nav";
 
-/**
- * Shared workspace chrome. Pages render underneath the lock and stream
- * independently; route transitions preserve this shell and its global tools.
- */
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
-  const [unlocked, setUnlocked] = useState(false);
-
-  useEffect(() => {
-    let unlockTimer: ReturnType<typeof setTimeout> | undefined;
-    if (hasPin()) {
-      unlockTimer = setTimeout(() => setUnlocked(true), 0);
-    }
-
-    function handleAuthExpired() {
-      setUnlocked(false);
-    }
-    window.addEventListener("auth:expired", handleAuthExpired);
-    return () => {
-      if (unlockTimer) clearTimeout(unlockTimer);
-      window.removeEventListener("auth:expired", handleAuthExpired);
-    };
-  }, []);
-
   const today = getLogicalBeijingDateString();
   const formattedDate = new Intl.DateTimeFormat("zh-CN", {
     month: "long",
@@ -70,8 +43,15 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
             </div>
-
             <ThemeToggle />
+            <form action="/api/auth/logout" method="post">
+              <button
+                type="submit"
+                className="rounded-xl border border-[var(--farm-line)] px-3 py-2 text-xs font-medium text-[var(--farm-muted)] hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)]"
+              >
+                退出
+              </button>
+            </form>
           </div>
         </div>
       </header>
@@ -82,15 +62,9 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
 
-      {unlocked && <CaptureFab />}
+      <CaptureFab />
       <ToastContainer />
       <AppNav variant="mobile" />
-
-      {!unlocked && (
-        <div className="fixed inset-0 z-50">
-          <LockScreen onUnlock={() => setUnlocked(true)} />
-        </div>
-      )}
     </div>
   );
 }

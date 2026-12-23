@@ -3,33 +3,19 @@
 import { useEffect, useState } from "react";
 
 import { apiFetch, AuthError } from "@/lib/api";
+import { cacheObjectUrl, getCachedObjectUrl } from "@/lib/attachment-cache";
 
 /**
  * Image renderer for attachments stored in the private GitHub repo.
  *
  * `![[file.png]]` embeds are rewritten (transformWikilinkImages) to
  * `![](/api/attachment?file=…)` — a relative URL that passes rehype-sanitize's
- * default schema. But <img src> can't attach the x-app-pin header, so this
- * component fetches the bytes via apiFetch (header auth, 401 → lock screen)
- * and renders a locally-created blob: object URL instead. Object URLs are
- * shared through a small module-level cache so repeated renders of the same
- * image don't re-fetch.
+ * default schema. The browser sends the HttpOnly session cookie via apiFetch
+ * and renders a locally-created blob: object URL. Object URLs are shared
+ * through the module-level cache so repeated renders don't re-fetch.
  */
 
 const ATTACHMENT_SRC_PREFIX = "/api/attachment";
-const CACHE_LIMIT = 40;
-
-const objectUrlCache = new Map<string, string>();
-
-function getCachedObjectUrl(url: string): string | null {
-  const hit = objectUrlCache.get(url) ?? null;
-  if (hit) {
-    // Refresh LRU position (Map keeps insertion order).
-    objectUrlCache.delete(url);
-    objectUrlCache.set(url, hit);
-  }
-  return hit;
-}
 
 async function loadObjectUrl(url: string): Promise<string> {
   const cached = getCachedObjectUrl(url);
@@ -42,15 +28,7 @@ async function loadObjectUrl(url: string): Promise<string> {
     new Blob([await res.arrayBuffer()], { type })
   );
 
-  objectUrlCache.set(url, objectUrl);
-  // Evict the oldest entries past the cap. Object URLs stay valid for the
-  // page lifetime; eviction just stops the cache (not the blobs in the DOM)
-  // from growing without bound in a long session.
-  while (objectUrlCache.size > CACHE_LIMIT) {
-    const oldest = objectUrlCache.keys().next().value;
-    if (oldest === undefined) break;
-    objectUrlCache.delete(oldest);
-  }
+  cacheObjectUrl(url, objectUrl);
   return objectUrl;
 }
 
@@ -80,8 +58,8 @@ export function ProxiedImage({ src, alt = "" }: ProxiedImageProps) {
         if (!cancelled) setObjectUrl(loaded);
       },
       (err) => {
-        // AuthError already fired auth:expired (lock screen); anything else
-        // is a missing/broken image — show the muted fallback row.
+        // AuthError already triggered a full navigation to /login; anything
+        // else is a missing/broken image — show the muted fallback row.
         if (!cancelled && !(err instanceof AuthError)) setFailed(true);
       }
     );

@@ -51,7 +51,7 @@ export default function RootLayout({
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("theme");if(t!=="light"&&t!=="dark"&&t!=="auto")t="auto";var h=(new Date()).getHours();var d=t==="dark"||(t!=="light"&&(h>=18||h<6));document.documentElement.classList.toggle("dark",d);document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",d?"#101914":"#f3f0e6")}catch(e){}})()`,
+            __html: `(function(){try{var t=localStorage.getItem("theme");if(t!=="light"&&t!=="dark"&&t!=="auto")t="auto";var h=(new Date()).getHours();var d=t==="dark"||(t!=="light"&&(h>=18||h<6));document.documentElement.classList.toggle("dark",d);document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",d?"#101914":"#f3f0e6");try{localStorage.removeItem("app_pin")}catch(e){}}catch(e){}})()`,
           }}
         />
       </head>
