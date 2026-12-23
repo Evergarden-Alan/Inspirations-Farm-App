@@ -1,0 +1,373 @@
+# 验证证据记录
+
+- 开始日期：2026-12-07
+- 基线：`main@0cbfec4`
+- 原则：只记录实际执行的结果；不以代码阅读或文档代替运行证据
+- 当前阶段：评审与设计，尚未开始产品实施
+
+## 1. 数据与凭证边界
+
+| 项目 | 状态 | 说明 |
+|---|---|---|
+| 读取 `.env.local` 值 | not-run | 仅确认 ignore/tracking 状态，未读取内容 |
+| 请求线上应用 | not-run | 未检查 `todo.alanevergarden.xyz` |
+| 请求真实 GitHub vault | not-run | 未读取、创建、修改或删除真实数据 |
+| 生产漏洞利用 | not-run | 路径、鉴权与依赖问题均未对生产验证 |
+| 创建云资源 | not-run | Upstash/WAF/测试仓库均尚未创建 |
+| 产品代码修改 | not-run | 当前仅新增本目录文档 |
+
+## 2. 基线质量门
+
+执行时间：2026-12-07。
+
+### 2.1 单元测试
+
+命令：
+
+```sh
+npm --prefix inspirations-farm-app test
+```
+
+结果：**passed**。
+
+```text
+tests 56
+pass 56
+fail 0
+duration_ms 160.345778
+```
+
+### 2.2 TypeScript
+
+命令：
+
+```sh
+npm --prefix inspirations-farm-app run typecheck
+```
+
+结果：**passed**，无错误输出。
+
+### 2.3 ESLint
+
+命令：
+
+```sh
+npm --prefix inspirations-farm-app run lint
+```
+
+结果：**passed**，无错误输出。
+
+### 2.4 生产构建
+
+命令：
+
+```sh
+npm --prefix inspirations-farm-app run build
+```
+
+结果：**passed**。
+
+```text
+Next.js 16.2.9 (Turbopack)
+✓ Compiled successfully in 4.0s
+✓ Generating static pages (7/7)
+
+ƒ /
+ƒ /api/attachment
+ƒ /api/daily
+ƒ /api/github
+ƒ /inspirations
+ƒ /jottings
+○ /manifest.webmanifest
+```
+
+构建后 `git status --short` 无产品代码改动输出。
+
+## 3. 本地最小复现
+
+### 3.1 YAML 标签注入与损坏
+
+方法：使用项目本地 `gray-matter` + `js-yaml` JSON_SCHEMA，对 `createInspiration` 的同形 frontmatter 进行解析，不请求 GitHub。
+
+结果：**confirmed**。
+
+```text
+YAML malicious-tag parse: YAMLException unexpected end of the stream within a flow collection
+YAML injected fields: {"type":"inspiration","status":"active","tags":["safe"],"extraField":"injected"}
+```
+
+结论：标签可造成 YAML 解析失败，也可注入额外 frontmatter 字段。由于 GitHub 不验证业务 YAML，创建可成功后破坏后续读取。
+
+### 3.2 路径规范化逃逸
+
+方法：仅在 Node 中构造并规范化 URL，不发送网络请求。
+
+结果：**confirmed（URL 级）**。
+
+```text
+Normalized daily-read URL:
+https://api.github.com/repos/another-owner/another-repo/contents/private.txt?ignored=.md
+```
+
+结论：当前拼接方式不能将输入约束在原定目录或仓库路径内。真实 GitHub 响应未测试。
+
+### 3.3 动态灵感 ID 正则
+
+结果：**confirmed**。
+
+```text
+"[" => SyntaxError Invalid regular expression: Unterminated character class
+".*" => \[\[.*(?:\||\]\])
+"2026-01-01-123456" => 正常构造
+```
+
+### 3.4 任务、专注与杂记复现
+
+执行方式：通过项目现有 strip-types/register-hooks Node harness 调用实际函数，不修改文件。
+
+结果：以下均为 **confirmed**。
+
+~~~~text
+DELETE_FENCED "code\n  ```\n- [ ] sibling"
+
+MIXED_INDENT "- [ ] root\n\t- [ ] parent\n  - [ ] sibling\n\t\t- [ ] child"
+
+STALE_FOCUS "- [ ] A\n\t- [ ] same ⏱️1m"
+
+BLANK_NOTE "## 今日杂记\n- **12:00** undefined\n"
+
+DELETE_ANCESTOR "- [ ] grandparent\n  - [x] parent"
+~~~~
+
+分别证明：
+
+1. 删除带代码块任务会留下代码和结束围栏。
+2. 混合缩进会把 child 放到 sibling 下。
+3. 删除原目标后，专注时长会写入同名兄弟任务。
+4. 空白杂记会持久化为 `undefined`。
+5. 删除最后 child 后，祖父任务未按全后代完成规则勾选。
+
+### 3.5 专项代码审查
+
+两路独立只读审查分别覆盖：
+
+- frontend / client state / workspace SSR / focus / image
+- markdown / cascade / date / focus-session / related tests
+
+主会话对首屏鉴权、自动重放、跨日闭包、删除/插入、同名专注和空白杂记进行了源码或运行时交叉复核。其余发现均在 `01-review.md` 标明具体文件与行号，未把未复现项目描述为线上事故。
+
+## 4. 依赖公告
+
+命令：
+
+```sh
+npm --prefix inspirations-farm-app audit --omit=dev
+```
+
+结果：**failed（发现公告）**。
+
+```text
+31 vulnerabilities (4 low, 10 moderate, 14 high, 3 critical)
+```
+
+补充执行 `npm ls` 与 JSON 摘要，确认：
+
+```text
+next@16.2.9
+mermaid@11.16.0
+dompurify@3.4.12 (mermaid 传递依赖)
+sharp@0.34.5 (next 传递依赖)
+shadcn@4.14.1 及其工具链依赖
+```
+
+处理状态：**not-run（尚未升级）**。本公告计数不等于本应用可直接利用的漏洞数量；适用性和升级结果必须在实施阶段单独验证。
+
+## 5. GitHub GraphQL 资料核实
+
+实际读取了 GitHub 官方公开资料：
+
+- <https://docs.github.com/public/fpt/schema.docs.graphql>
+- <https://docs.github.com/en/graphql/guides/forming-calls-with-graphql>
+
+已确认 Schema 中存在：
+
+- `createCommitOnBranch`
+- `CreateCommitOnBranchInput.expectedHeadOid`
+- `FileChanges.additions/deletions`
+- `FileAddition.contents: Base64String!`
+- 文本与二进制 Base64 内容说明
+
+实际 fine-grained PAT 对目标测试仓库执行 GraphQL mutation：**not-run**。这项是实施阶段的必要 smoke test，不能由 Schema 阅读替代。
+
+部分第三方文档工具返回余额不足，随后使用官方公开页面和 Schema 直接核实；没有将失败工具的结果当作事实来源。
+
+## 6. 当前未验证项目
+
+以下全部为 **not-run**：
+
+- 未登录真实响应中私人内容的线上抓取
+- 真实 Service Worker 安装、升级和旧缓存清除
+- 真实 GitHub stale content + fresh SHA 场景
+- 真实并发创建、原子提交和 expectedHeadOid 冲突
+- 真实 GraphQL 配额/错误映射
+- 外部机器 rollover 对持久任务 ID 的处理
+- Playwright 登录、跨日、离线和多标签页 E2E
+- 依赖升级后的完整回归
+- 生产部署、回滚或真实 vault 恢复
+
+## 7. 实施阶段记录
+
+尚未开始实施，因此没有阶段 0–4 的 passed 声明。
+
+后续每个阶段必须追加：
+
+- 实际命令、时间、commit/工作区标识
+- passed / failed / not-run
+- 失败输出与对应修复
+- 测试仓库或浏览器证据位置
+- 未验证项及未验证原因
+
+不得把“测试未运行”写成“测试通过”，也不得把“代码已修改”写成“问题已解决”。
+
+## 8. 书面规格自审
+
+执行时间：2026-12-07。
+
+| 检查 | 结果 | 处理 |
+|---|---|---|
+| 占位符扫描 | passed | 未发现 TBD、TODO、待定、待补或 placeholder |
+| 内部一致性 | passed（修正后） | 明确 unlock 是公共认证端点；补充 returnTo 的 `//` 与编码绕过限制；要求 IP 与全局限流同时启用 |
+| 范围检查 | passed（修正后） | 总设计拆成阶段总纲与逐阶段子计划；阶段 0–2 不得单独上线，首个生产候选至少完成阶段 3 |
+| 歧义检查 | passed（修正后） | 明确外部 rollover 保留 taskId 是阶段依赖，不满足时停止并协调，不静默删除 ID |
+| Markdown 格式 | passed（修正后） | 含嵌套代码围栏的复现块改用 `~~~~` |
+| `git diff --check` | passed | 无 whitespace 错误输出 |
+
+本次自审只修改文档，没有重新运行产品测试；产品实施验证仍为 not-run。
+
+## 9. 书面规格批准与实施计划自审
+
+### 9.1 用户复核
+
+- 用户于 2026-12-07 选择“批准规格，写计划”。
+- `02-design.md` 的状态已改为“用户已复核并批准；后续变更需重新确认”。
+- 该批准只允许编写实施计划，不构成产品实施、创建云资源、Git 提交或部署授权。
+
+### 9.2 计划产物
+
+- 文件：`03-implementation-plan.md`
+- 内容：五阶段总纲、Review Focus、阶段 0 的五个详细任务、每步命令和条件式 commit 步骤。
+- 后续阶段没有伪装成已详细规划：每个阶段仍要求独立的 `phase-N-implementation-plan.md` 和用户复核。
+
+### 9.3 计划自审结果
+
+| 检查 | 结果 | 处理 |
+|---|---|---|
+| Spec coverage | passed | §5–6 归阶段 1，§7–9 归阶段 2，§10–13 归阶段 3，§14–18 归阶段 0/4；没有无归属的总规格要求 |
+| Placeholder scan | passed | 未发现 TBD、TODO、implement later、空泛“适当处理”或“仿照其他任务” |
+| Type/interface consistency | passed（修正后） | `graphql`/`requiredEnv` 均在同一 smoke harness 定义；Playwright 的 `Window.__fixtureXss` 改由 `tests/e2e/fixture-globals.d.ts` 声明 |
+| Review Focus | passed | 错仓库/未 opt-in、缺 HEAD、Node 版本、动态路由、Mermaid/KaTeX/raw HTML 均有对应任务和验证步骤 |
+| 命令与文件结构 | passed（修正后） | Playwright install 增加 `--`；engine 先于 npm install 写入；shadcn grep 引号修正；fixture 类型文件加入 commit 清单 |
+| `git diff --check` | passed | 无 whitespace 错误输出 |
+
+阶段 0 尚未执行：分支创建、测试仓库写入、依赖安装、浏览器 E2E 和产品代码修改全部为 not-run。
+
+### 9.4 执行决定
+
+用户于 2026-12-07 复核计划后选择“暂不执行”。因此：
+
+- 阶段 0 未开始，阶段 1–4 的子计划也未编写。
+- 不创建执行分支、测试仓库、PAT 或其他云资源。
+- 不安装升级依赖，不修改产品代码，不运行写入型集成测试。
+- 保留 `01-review.md`、`02-design.md`、`03-implementation-plan.md` 和本文件作为后续恢复依据。
+- 当前文档目录尚未提交 Git；后续恢复时应先复核计划是否仍符合当时代码与依赖状态。
+
+## 10. V2 合并后 S0 Task 1 部分执行记录（2026-12-23）
+
+执行分支：`fix/security-data-integrity`，起点 `main@0cbfec4`；改动未提交。
+
+| 项目 | 结果 | 实际输出/原因 |
+|---|---|---|
+| 运行时与测试加载器 | passed | Node `v26.15.1`，npm `12.2.3`，加载 `tests/register-hooks.mjs` 输出 `v26.15.1 test loader ready`，退出 0 |
+| 未开启 `RUN_GITHUB_INTEGRATION` | passed（拒绝契约） | `Refusing GitHub integration without RUN_GITHUB_INTEGRATION=1`，退出 1，未发网络请求 |
+| 错误仓库名 | passed（拒绝契约） | `Refusing repository not-the-test-vault; expected inspirations-farm-test-vault`，退出 1，未发网络请求 |
+| 缺失分支拒绝（Task 1 Step 6） | passed（拒绝契约） | `Test branch not found: refs/heads/not-a-branch`，退出 1，未提交 |
+| 隔离仓库提交与四路径回读（Task 1 Step 7） | passed | `ok: true`；`operationId` `35d65b61-a2da-4438-b136-345553268d3f`；commit `ce9b3058f5d2d6a85a85c5f48534a68353c8496c`；四路径均写入并回读 |
+
+已创建 `inspirations-farm-app/tests/github-graphql-smoke.mjs`，并在 `package.json` 注册 `test:github`、在 `.env.example` 追加 `TEST_*` 变量占位。隔离测试仓库为 `Evergarden-Alan/inspirations-farm-test-vault`（私有，`main`）。测试提交：<https://github.com/Evergarden-Alan/inspirations-farm-test-vault/commit/ce9b3058f5d2d6a85a85c5f48534a68353c8496c>。V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task1.md`。
+
+## 11. V2 合并后 S0 Task 2 执行记录（2026-12-23）
+
+| 项目 | 结果 | 实际输出/原因 |
+|---|---|---|
+| fixture 契约测试（先写测试） | passed（预期失败） | 3 用例均因样例缺失 ENOENT，退出 1 |
+| 新安全样例 | passed | 已创建 `mixed-indent.md`、`fenced-task.md`、`malformed-tags.json`、`invalid-dates.json` |
+| fixture 契约测试（加样例后） | passed | 3 pass / 0 fail |
+| 全量单元测试 | passed | `npm --prefix inspirations-farm-app test`：59 tests，59 pass / 0 fail |
+| 执行记录初始化 | passed | 已创建 `inspirations-farm-app/progress.txt` 与 `lessons.md` |
+
+V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task2.md`。未安装依赖、未提交或推送。
+
+## 12. V2 合并后 S0 Task 3 执行记录（2026-12-23）
+
+| 项目 | 结果 | 实际输出/原因 |
+|---|---|---|
+| 本地 Next.js 16 升级指南 | passed | 已阅读 `18-upgrading.md` 与 `version-16.md`；无自定义 webpack 或受影响 API 用法 |
+| 升级前质量门 | passed | test 59/59；typecheck、lint 均退出 0；build 成功，动态路由保持 `ƒ` |
+| 依赖版本变更 | passed | Node `v26.15.1`；`engines.node >=22.12.0`；`next@16.5.0`、`eslint-config-next@16.5.0`、`sharp@0.35.6` |
+| 升级后单测/静态检查 | passed | test 59/59；typecheck、lint 均退出 0 |
+| 升级后构建与路由 | passed | Next.js 16.5.0 (Turbopack) 构建成功；`ƒ /`、`ƒ /api/attachment`、`ƒ /api/daily`、`ƒ /api/github`、`ƒ /inspirations`、`ƒ /jottings` |
+
+npm 安装报告 38 项 audit findings，未执行自动修复，留待 Task 5 分类处置。V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task3.md`。未提交或推送。
+
+## 13. V2 合并后 S0 Task 4 执行记录（2026-12-23）
+
+| 项目 | 结果 | 实际输出/原因 |
+|---|---|---|
+| Playwright 与 Chromium | passed | `@playwright/test@1.65.2`；Chromium 159.0.8154.6（chromium v1255 headless） |
+| 升级前浏览器回归（首次） | failed（测试夹具问题） | 30s 超时：`127.0.0.1` 下 Next 16 dev 阻止跨源 dev 资源/HMR，客户端未 hydration，PIN 按钮保持 disabled |
+| 升级前浏览器回归（修正夹具后） | passed | 将 `playwright.config.ts` 的 `baseURL` 与 `webServer.url` 改为 `localhost:3100` 后 1 passed |
+| 渲染依赖升级 | passed | mermaid `12.4.1`、katex `0.19.1`、dompurify `3.5.2`（补丁版本高于预期 3.5.1）、sharp `0.35.6` |
+| 升级后浏览器回归 | passed | 1 passed |
+| 升级后单测/静态/构建 | passed | test 59/59；typecheck、lint 退出 0；build 成功且动态路由保持 `ƒ` |
+
+`next dev` 自动更新了 `inspirations-farm-app/AGENTS.md` 的 Next agent 规则块（非手工编辑）。V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task4.md`。未提交或推送。
+
+## 14. V2 合并后 S0 Task 5 与 Phase 0 验收（2026-12-23）
+
+### 兼容矩阵
+
+| 项 | 版本/结果 |
+|---|---|
+| Node / npm | `v26.15.1` / `12.2.3` |
+| Next.js / eslint-config-next | `16.5.0` / `16.5.0` |
+| React / React DOM | `19.2.4` / `19.2.4` |
+| Mermaid | `12.4.1` |
+| DOMPurify | `3.5.2`（mermaid 传递依赖） |
+| KaTeX | 直接 `0.19.1`；传递 `0.16.47`（rehype-katex/remark-math）与 `0.18.10`（mermaid） |
+| sharp | `0.35.6` |
+| shadcn | `4.24.1`（devDependencies；运行源码无引用） |
+| @playwright/test / Chromium | `1.65.2` / 159.0.8154.6（chromium v1255） |
+
+### 依赖审计
+
+- 定向 `npm update` 后：`npm audit --omit=dev` 为 critical 0 / high 0 / moderate 2 / low 4；`npm audit` 为 critical 0 / high 0 / moderate 9 / low 4。
+- 已修复 high/critical 路径：es-toolkit `1.54.0`、gray-matter 下 js-yaml `3.15.3`、hast-util-from-html `2.1.0`、parse5 `8.1.1`、nanoid `3.3.20`、source-map-js `1.3.0`；开发路径 cross-spawn `7.1.2`、brace-expansion `1.1.22`/`5.1.6`、fast-uri `3.1.9`、systeminformation `5.33.39`、zod `4.6.7`、semver `7.8.6`、minimatch `10.2.6`。
+- 剩余生产 moderate/low：`@tailwindcss/typography@0.5.20` 与 `postcss-selector-parser@6.0.10` 仅构建期处理仓库 CSS（无运行时用户输入路径）；`katex@0.16.47`（经 rehype-katex/remark-math）与 `rehype-katex@7.0.1`、`remark-math@6.0.0`、`micromark-extension-math@3.1.0` 为 low，触发需原型污染并绕过 trust，当前未启用 `trust`。均接受并记录。
+- 剩余全量仅开发工具 moderate：@typescript-eslint 系列 8.65.0、typescript-eslint 8.65.0、minimatch 10.2.6，不进入生产构建，无运行时路径。
+
+### Phase 0 全量门禁
+
+| 命令 | 结果 |
+|---|---|
+| `npm --prefix inspirations-farm-app test` | passed（59/59） |
+| `npm --prefix inspirations-farm-app run typecheck` | passed（退出 0） |
+| `npm --prefix inspirations-farm-app run lint` | passed（退出 0） |
+| `npm --prefix inspirations-farm-app run build` | passed（动态路由保持 `ƒ`） |
+| `npm --prefix inspirations-farm-app run test:github` | passed（commit `f4c4eb954aeeb804d9fed4c70739f49a5bd2f115`） |
+| `npm --prefix inspirations-farm-app run test:e2e` | passed（1 passed） |
+
+未运行项：Vercel 项目 Node 版本读取（当前连接对团队 `alans-projects-c0e33329` 返回 403，未部署、未修改云配置；首次部署前必须复核）。
+
+**Phase 0: passed**
+
+V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task5.md`。未提交或推送。
