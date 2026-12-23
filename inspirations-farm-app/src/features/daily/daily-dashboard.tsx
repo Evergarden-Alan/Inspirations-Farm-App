@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
-import { apiFetch, apiOperation, AuthError } from "@/lib/api";
+import { apiFetch, apiOperation, getOperationStatus, AuthError } from "@/lib/api";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import {
   createTaskLocator,
@@ -122,6 +122,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [newTask, setNewTask] = useState("");
   const [taskPriority, setTaskPriority] = useState<Priority>("p2");
   const [error, setError] = useState<string | null>(null);
+  const [pendingOperationId, setPendingOperationId] = useState<string | null>(null);
   const [addSubFor, setAddSubFor] = useState<number | null>(null);
   const [subText, setSubText] = useState("");
   const [deleteConfirmFor, setDeleteConfirmFor] = useState<number | null>(null);
@@ -131,6 +132,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const recoveryCheckedRef = useRef(false);
   const date = getLogicalBeijingDateString();
+  const busy = acting || pendingOperationId !== null;
 
   // ── Check for active timer on mount ─────────────────
   useEffect(() => {
@@ -164,6 +166,41 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     }, 0);
     return () => clearTimeout(recoveryTimer);
   }, [date, state?.path, state?.tasks]);
+
+  function publishDaily(content: string, sha: string, path: string) {
+    setState({ exists: true, path, sha, content, tasks: parseTasks(content) });
+    window.dispatchEvent(
+      new CustomEvent<DailyUpdatedDetail>("daily:updated", {
+        detail: { date, path, sha, content },
+      })
+    );
+  }
+
+  function markPending(operationId?: string) {
+    if (operationId) setPendingOperationId(operationId);
+    setError(null);
+  }
+
+  async function handleVerifyPending() {
+    if (!pendingOperationId || acting) return;
+    setActing(true);
+    setError(null);
+    try {
+      const status = await getOperationStatus(pendingOperationId);
+      if (status.state === "committed") {
+        setPendingOperationId(null);
+        await fetchJournal();
+        window.dispatchEvent(new CustomEvent("daily:updated"));
+        window.dispatchEvent(new CustomEvent("inspiration:updated"));
+      } else {
+        setError("结果仍未确认，请稍后重新核对");
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("核对失败，请稍后重试");
+    } finally {
+      setActing(false);
+    }
+  }
 
   // ── Conflict Retry Helpers ──────────────────────────
 
@@ -281,6 +318,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   // ── Create journal ──────────────────────────────────
   async function handleCreate() {
+    if (pendingOperationId) return;
     setActing(true);
     setError(null);
     try {
@@ -288,7 +326,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       if (result.ok) {
         await fetchJournal();
       } else if (result.state === "pending_verification") {
-        setError("结果待确认，请刷新核对");
+        markPending(result.operationId);
       } else {
         setError(result.error ?? "Failed to create");
       }
@@ -301,7 +339,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   // ── Toggle with parent-child cascade ────────────────
   async function handleToggle(index: number) {
-    if (!state?.content || !state.sha || !state.path || !state.tasks) return;
+    if (pendingOperationId || !state?.content || !state.sha || !state.path || !state.tasks) return;
 
     const originalTask = state.tasks[index];
     const runningTask = focusSession
@@ -335,16 +373,19 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
           { content: updatedContent },
           { targetDate: date, baseRevision: freshState.sha },
         );
+        if (!result.ok && result.state === "pending_verification") {
+          markPending(result.operationId);
+          return;
+        }
         if (!result.ok) {
           const err = new Error(result.error ?? "Failed to update") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
-            ? 409
-            : result.state === "pending_verification" ? 503 : 400;
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
           throw err;
         }
         const content = String(result.result?.content ?? updatedContent);
         const sha = String(result.result?.sha ?? freshState.sha);
-        setState({ ...state, content, sha, tasks: parseTasks(content) });
+        const path = String(result.result?.path ?? state.path);
+        publishDaily(content, sha, path);
         if (Array.isArray(result.result?.archivedIdeaIds) && result.result.archivedIdeaIds.length > 0) {
           window.dispatchEvent(new CustomEvent("inspiration:updated"));
         }
@@ -361,7 +402,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   // ── Add top-level task ──────────────────────────────
   async function handleAddTask() {
     const text = newTask.trim();
-    if (!text || !state?.content || !state.sha || !state.path) return;
+    if (pendingOperationId || !text || !state?.content || !state.sha || !state.path) return;
 
     setActing(true);
     setError(null);
@@ -388,11 +429,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
           { content: updatedContent },
           { targetDate: date, baseRevision: freshState.sha },
         );
+        if (!result.ok && result.state === "pending_verification") {
+          markPending(result.operationId);
+          return;
+        }
         if (!result.ok) {
           const err = new Error(result.error ?? "Failed to add task") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
-            ? 409
-            : result.state === "pending_verification" ? 503 : 400;
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
           throw err;
         }
 
@@ -400,7 +443,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         setTaskPriority("p2");
         const content = String(result.result?.content ?? updatedContent);
         const sha = String(result.result?.sha ?? freshState.sha);
-        setState({ ...state, content, sha, tasks: parseTasks(content) });
+        const path = String(result.result?.path ?? state.path);
+        publishDaily(content, sha, path);
       }, 2);
     } catch (err) {
       if (!(err instanceof AuthError)) {
@@ -414,7 +458,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   // ── Add sub-task ────────────────────────────────────
   async function handleAddSub(parentTask: DailyTask) {
     const text = subText.trim();
-    if (!text || !state?.content || !state.sha || !state.path) return;
+    if (pendingOperationId || !text || !state?.content || !state.sha || !state.path) return;
 
     setActing(true);
     setError(null);
@@ -434,11 +478,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
           { content: updatedContent },
           { targetDate: date, baseRevision: freshState.sha },
         );
+        if (!result.ok && result.state === "pending_verification") {
+          markPending(result.operationId);
+          return;
+        }
         if (!result.ok) {
           const err = new Error(result.error ?? "Failed to add subtask") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
-            ? 409
-            : result.state === "pending_verification" ? 503 : 400;
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
           throw err;
         }
 
@@ -446,7 +492,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         setSubText("");
         const content = String(result.result?.content ?? updatedContent);
         const sha = String(result.result?.sha ?? freshState.sha);
-        setState({ ...state, content, sha, tasks: parseTasks(content) });
+        const path = String(result.result?.path ?? state.path);
+        publishDaily(content, sha, path);
       }, 2);
     } catch (err) {
       if (!(err instanceof AuthError)) {
@@ -459,7 +506,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   // ── Delete task subtree ─────────────────────────────
   async function handleDeleteTask(task: DailyTask) {
-    if (!state?.tasks) return;
+    if (pendingOperationId || !state?.tasks) return;
 
     const taskIndex = state.tasks.findIndex((candidate) => candidate.id === task.id);
     const protectedLocators = focusSession
@@ -514,8 +561,12 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         { targetDate: date, baseRevision: state.sha },
       );
 
+      if (!result.ok && result.state === "pending_verification") {
+        markPending(result.operationId);
+        return;
+      }
       if (!result.ok) {
-        setError(result.state === "pending_verification" ? "结果待确认，请刷新核对" : result.error ?? "删除任务失败");
+        setError(result.error ?? "删除任务失败");
         return;
       }
 
@@ -525,18 +576,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
       if (typeof result.result?.content === "string") {
         const content = result.result.content;
-        setState({
-          ...state,
-          content,
-          sha: String(result.result.sha ?? state.sha),
-          tasks: parseTasks(content),
-        });
+        const sha = String(result.result.sha ?? state.sha);
+        const path = String(result.result?.path ?? state.path);
+        publishDaily(content, sha, path);
       } else {
         await fetchJournal();
+        window.dispatchEvent(new CustomEvent("daily:updated"));
       }
-
-      // Keep other consumers of the daily journal synchronized.
-      window.dispatchEvent(new CustomEvent("daily:updated"));
     } catch (err) {
       if (!(err instanceof AuthError)) {
         setError("请求响应中断，正在同步最新任务状态");
@@ -615,7 +661,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   }
 
   async function handleSaveFocusSession(timer: FocusTimerState): Promise<boolean> {
-    if (!state?.content || !state.sha || !state.path || !state.tasks) return false;
+    if (pendingOperationId || !state?.content || !state.sha || !state.path || !state.tasks) return false;
 
     const sessionsWithTime = timer.sessions.filter((session) => session.elapsedSeconds > 0);
     const sessions = sessionsWithTime.length > 0
@@ -644,7 +690,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       );
       if (!result.ok) {
         if (result.state === "pending_verification") {
-          setError("结果待确认，请刷新核对");
+          markPending(result.operationId);
           return false;
         }
         const err = new Error(result.error ?? "Failed to save focus session") as Error & {
@@ -657,16 +703,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const content = String(result.result?.content ?? state.content ?? "");
       const sha = String(result.result?.sha ?? state.sha);
       const path = String(result.result?.path ?? state.path);
-      setState({
-        ...state,
-        path,
-        content,
-        sha,
-        tasks: parseTasks(content),
-      });
-      window.dispatchEvent(new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-        detail: { date: timer.date, path, sha, content },
-      }));
+      publishDaily(content, sha, path);
       toast.success(`专注时长已保存 · ${formatSecondsToMdDuration(
         sessions.reduce((total, session) => total + session.elapsedSeconds, 0)
       )}`);
@@ -705,9 +742,25 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
             <p className="farm-display text-xl text-[var(--farm-ink)]">今天还是一张白纸</p>
             <p className="mt-1 text-xs text-[var(--farm-muted)]">{date} · 写下今天想完成的事</p>
           </div>
+          {pendingOperationId && (
+            <div className="farm-alert-error flex items-center justify-between gap-3 px-3 py-2 text-xs" role="alert">
+              <span>结果待确认，请先核对结果后再操作</span>
+              <button
+                type="button"
+                onClick={() => void handleVerifyPending()}
+                disabled={acting}
+                className="shrink-0 underline disabled:opacity-50"
+              >
+                核对结果
+              </button>
+            </div>
+          )}
+          {error && (
+            <p className="farm-alert-error px-3 py-2 text-xs" role="alert">{error}</p>
+          )}
           <Button
             onClick={handleCreate}
-            disabled={acting}
+            disabled={busy}
             className="farm-primary-button h-10 px-5"
           >
             {acting ? "创建中..." : "创建今日日程"}
@@ -758,6 +811,19 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {pendingOperationId && (
+          <div className="farm-alert-error flex items-center justify-between gap-3 px-3 py-2 text-xs" role="alert">
+            <span>结果待确认，请先核对结果后再操作</span>
+            <button
+              type="button"
+              onClick={() => void handleVerifyPending()}
+              disabled={acting}
+              className="shrink-0 underline disabled:opacity-50"
+            >
+              核对结果
+            </button>
+          </div>
+        )}
         {error && (
           <p className="farm-alert-error px-3 py-2 text-xs" role="alert">{error}</p>
         )}
@@ -783,7 +849,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                     <div className="flex min-h-[3.5rem] w-full items-center rounded-xl transition-colors hover:bg-[var(--farm-green-soft)]/60">
                       <button
                         onClick={() => handleToggle(i)}
-                        disabled={acting}
+                        disabled={busy}
                         aria-label={task.done ? `标记「${task.displayText}」为未完成` : `标记「${task.displayText}」为已完成`}
                         className="flex min-h-[3.5rem] min-w-0 flex-1 touch-manipulation items-center gap-3 px-3 py-3 text-left disabled:opacity-50"
                       >
@@ -911,7 +977,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                           setSubText("");
                           setTaskMenuFor(null);
                         }}
-                        disabled={acting}
+                        disabled={busy}
                         aria-label={`删除「${task.displayText}」`}
                         aria-expanded={deleteConfirmFor === task.id}
                         aria-controls={`delete-task-${task.id}`}
@@ -1000,7 +1066,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                               <button
                                 type="button"
                                 onClick={() => setDeleteConfirmFor(null)}
-                                disabled={deletingTaskId === task.id}
+                                disabled={busy || deletingTaskId === task.id}
                                 className="min-h-9 rounded-lg px-3 text-xs font-medium text-[var(--farm-text)] transition-colors hover:bg-[var(--farm-paper-raised)] disabled:opacity-50"
                               >
                                 取消
@@ -1008,7 +1074,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteTask(task)}
-                                disabled={deletingTaskId === task.id}
+                                disabled={busy || deletingTaskId === task.id}
                                 className="flex min-h-9 min-w-[4.5rem] items-center justify-center gap-1.5 rounded-lg bg-[var(--farm-danger)] px-3 text-xs font-semibold text-[var(--farm-paper-raised)] transition-opacity hover:opacity-90 disabled:opacity-60"
                               >
                                 {deletingTaskId === task.id ? (
@@ -1050,7 +1116,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                                   setSubText("");
                                 }
                               }}
-                              disabled={acting}
+                              disabled={busy}
                               className="farm-input h-9 text-sm"
                               autoFocus
                             />
@@ -1058,7 +1124,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
                               size="icon"
                               variant="ghost"
                               onClick={() => handleAddSub(task)}
-                              disabled={acting || !subText.trim()}
+                              disabled={busy || !subText.trim()}
                               className="h-8 w-8 flex-shrink-0 text-[var(--farm-muted)] hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)]"
                               title="确认"
                             >
@@ -1085,12 +1151,12 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
               value={newTask}
               onChange={(e) => setNewTask(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleAddTask(); } }}
-              disabled={acting}
+              disabled={busy}
               className="farm-input h-11 text-base"
             />
             <Button
               onClick={handleAddTask}
-              disabled={acting || !newTask.trim()}
+              disabled={busy || !newTask.trim()}
               aria-label="添加新任务"
               className="farm-primary-button h-11 min-h-[44px] w-11 min-w-[44px] flex-shrink-0 p-0"
             >
@@ -1101,7 +1167,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
           <PriorityPicker
             value={taskPriority}
             onChange={setTaskPriority}
-            disabled={acting}
+            disabled={busy}
           />
         </div>
       </CardContent>

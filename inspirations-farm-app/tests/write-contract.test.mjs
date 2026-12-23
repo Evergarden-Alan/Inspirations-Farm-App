@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  OPERATION_BODY_MAX_BYTES,
   OperationError,
+  assertBase64ImageSize,
   buildDailyTemplate,
   buildInspirationMarkdown,
   buildWikiLink,
@@ -96,4 +98,15 @@ test("canonical digest is stable across key order and changes with payload", () 
   const reordered = { payload: { n: 1, content: "hello" }, baseRevision: "a".repeat(40), targetId: null, targetDate: "2026-07-01", kind: "addNote" };
   assert.equal(canonicalDigest(base), canonicalDigest(reordered));
   assert.notEqual(canonicalDigest(base), canonicalDigest({ ...base, payload: { content: "hello2", n: 1 } }));
+});
+
+test("operation image budget fits under the Vercel 4.5MB body cap", () => {
+  const maxChars = Math.ceil((3 * 1024 * 1024 * 4) / 3);
+  assert.doesNotThrow(() => assertBase64ImageSize("A".repeat(maxChars)));
+  assert.throws(
+    () => assertBase64ImageSize("A".repeat(maxChars + 1024)),
+    (e) => e instanceof OperationError && e.status === 413 && e.code === "IMAGE_TOO_LARGE",
+  );
+  assert.ok(maxChars + 4096 <= OPERATION_BODY_MAX_BYTES);
+  assert.ok(OPERATION_BODY_MAX_BYTES <= Math.floor(4.5 * 1024 * 1024));
 });

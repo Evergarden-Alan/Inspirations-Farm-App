@@ -28,11 +28,12 @@ test("files over 1MB (non-gif) are compressed", () => {
   assertMode({ type: "", size: 2 * MB }, "compress");
 });
 
-test("anything over the 4MB hard cap is rejected up front", () => {
+test("anything over the 3MB upload cap is rejected up front", () => {
   for (const type of ["image/gif", "image/png", "image/jpeg", ""]) {
-    const plan = assertMode({ type, size: 4 * MB + 1 }, "reject");
+    const plan = assertMode({ type, size: 3 * MB + 1 }, "reject");
     assert.ok(plan.reason, "rejections carry a user-facing reason");
   }
   // Exactly at the cap still passes the gate (server enforces the boundary).
-  assertMode({ type: "image/png", size: 4 * MB }, "compress");
+  assertMode({ type: "image/png", size: 3 * MB }, "compress");
+  assertMode({ type: "image/gif", size: 3 * MB }, "passthrough");
 });

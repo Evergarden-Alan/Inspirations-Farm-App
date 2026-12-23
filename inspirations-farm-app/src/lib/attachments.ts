@@ -19,10 +19,11 @@ export function getAttachmentsDir(): string {
 }
 
 /** Max size of a stored image. Production deploys on Vercel, whose serverless
- *  functions cap request bodies at 4.5MB — 4MB leaves headroom for the
- *  multipart envelope. The client compresses anything >1MB down to well under
+ *  functions cap request bodies at 4.5MB — the operations API JSON-encodes
+ *  image bytes as base64 (4/3 overhead), so 3MB binary leaves room for the
+ *  JSON envelope. The client compresses anything >1MB down to well under
  *  this, so only oversized GIF passthroughs realistically hit it. */
-export const MAX_FILE_BYTES = 4 * 1024 * 1024;
+export const MAX_FILE_BYTES = 3 * 1024 * 1024;
 
 /** Max raw request body (file + multipart overhead). */
 export const MAX_BODY_BYTES = MAX_FILE_BYTES + 1024 * 1024;

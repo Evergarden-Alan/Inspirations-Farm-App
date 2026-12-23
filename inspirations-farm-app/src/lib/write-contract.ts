@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as yaml from "js-yaml";
 
-import { getAttachmentsDir, isSafeAttachmentFilename } from "./attachments";
+import { MAX_FILE_BYTES, getAttachmentsDir, isSafeAttachmentFilename } from "./attachments";
 import { stripStalePlaceholder } from "./markdown-utils";
 
 export const MAX_CONTENT_LENGTH = 10000;
@@ -10,8 +10,8 @@ export const MAX_DAILY_DOCUMENT_BYTES = 256 * 1024;
 export const MAX_TAGS = 10;
 export const MAX_TAG_LENGTH = 50;
 export const MAX_SYNC_IDEAS = 100;
-export const OPERATION_BODY_MAX_BYTES = 6 * 1024 * 1024;
-const MAX_BASE64_IMAGE_CHARS = Math.ceil((4 * 1024 * 1024 * 4) / 3) + 64;
+export const OPERATION_BODY_MAX_BYTES = 4_500_000;
+const MAX_BASE64_IMAGE_CHARS = Math.ceil((MAX_FILE_BYTES * 4) / 3) + 64;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEA_ID_RE = /^\d{4}-\d{2}-\d{2}-\d{6}$/;

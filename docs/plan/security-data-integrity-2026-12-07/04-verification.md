@@ -410,20 +410,23 @@ V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s1-verification
   - 结构化 YAML 注入样例（`[`、换行注入字段）与 wiki link 标题注入：passed（`write-contract.test.mjs`、`inspiration-operations.test.mjs` 的对抗 tags/title 与 wiki alias 用例）
   - 坏文件 parseError 隔离、其余灵感正常列表：passed（`inspiration-operations.test.mjs` 验证 `parseInspirationFile` 返回 `parseError`，`listInspirationsWithContent` 继续返回其余条目）
   - 旧通用路径写入/Contents PUT/DELETE 无残留：passed（`legacy-write-removal.test.mjs`、`operations-route.test.mjs`、`client-operations-contract.test.mjs`；E2E 旧 mutation 端点均返回 404/405/410）
+  - 图片附件二进制上限 3MB，base64 与 JSON envelope 低于 Vercel 4.5MB body 上限且客户端同步限制：passed（`write-contract.test.mjs`、`image-compress.test.mjs`）
 - V04：
   - 单快照、一次 `createCommitOnBranch`、`expectedHeadOid`：passed（`github-graphql.test.mjs`、`operation-engine.test.mjs`；`test:operations` 在隔离测试 vault 验证提交、回执与 blob 回读）
   - 并发/同秒创建冲突、已存在目标、HEAD 冲突最多 3 次重读重算：passed（`inspiration-operations.test.mjs` 同秒/已存在目标；`operation-engine.test.mjs` 3 次重读重算；`test:operations` 用过期 `expectedHeadOid` 验证真实 GitHub `Expected branch to point to ...` 错误映射为 `GitHeadConflictError`）
   - 重复 operationId 同摘要返回 duplicate 不重复提交；不同摘要 409；未知结果返回 `pending_verification`：passed（`operation-engine.test.mjs` 含历史查询延迟时 HEAD 提交消息回退；E2E `operations.spec.ts` 验证成功→duplicate→409 `OPERATION_ID_CONFLICT`→校验失败 400→删除）
   - 日记 + 联动灵感归档同一 commit；图片 + 引用同一 commit：passed（`daily-operations.test.mjs` 的 `updateDaily` 联动归档 additions；`attach-image-operation.test.mjs` 图片字节与日记引用同 commit；`test:operations` 真实测试 vault 多文件提交 `Journal/Daily/2099-12-31.md` 与 `Journal/Daily/2099-12-30.md` 并回读验证）
   - 旧 mutation 端点返回 405/410；客户端无自动 mutation 重放：passed（`operations-route.test.mjs`、`client-operations-contract.test.mjs`、`api-auth-contract.test.mjs`；E2E `legacy mutation endpoints are rejected`；`apiFetch` 仅 GET 默认重试，`apiOperation` 不自动重放）
+  - 跨组件 revision 同步与 pending_verification 展示：passed（`client-operations-contract.test.mjs` 验证 daily 任务写入广播含 sha 的 `daily:updated`、jottings 监听同步 `dailySha`、daily pending 状态保留 operationId 并通过 `getOperationStatus` 核对后再允许操作）
 - 命令结果：
-  - `npm --prefix inspirations-farm-app test`：136/136 pass
+  - `npm --prefix inspirations-farm-app test`：139/139 pass
   - `npm --prefix inspirations-farm-app run typecheck`：退出 0
   - `npm --prefix inspirations-farm-app run lint`：退出 0
   - `npm --prefix inspirations-farm-app run build`：成功；动态路由 `ƒ /`、`ƒ /api/attachment`、`ƒ /api/auth/logout`、`ƒ /api/auth/unlock`、`ƒ /api/daily`、`ƒ /api/github`、`ƒ /api/operations`、`ƒ /api/operations/[operationId]`、`ƒ /inspirations`、`ƒ /jottings`、`ƒ /login`、`ƒ Proxy (Middleware)`，以及 `○ /manifest.webmanifest`
-  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `cd433a1cf5237663549e406778d8631686bd166b`
-  - `npm --prefix inspirations-farm-app run test:operations`：passed；operationId `a34f33dc-801d-4af9-b118-b428a1d5be4d`，commit `cdb5f277fcbb2aa31e17b9e4c619c637f509b43e`，multiFileCommitOid `8d8e94c420c15c66144292d649d176ab87a535bc`，conflictMapped `true`
+  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `d8d9caf984f794ca36d8efbd7cd46958f7949aad`
+  - `npm --prefix inspirations-farm-app run test:operations`：passed；operationId `52383028-4212-4988-9a2a-3758d7a07213`，commit `f2cac222b5799143cdb48bd2c020a43beeaa7a98`，multiFileCommitOid `84c52da8f8153bfee13d88741cdf8b20d95782c3`，conflictMapped `true`
   - `npm --prefix inspirations-farm-app run test:e2e`：8 passed（生产模式；auth 4、operations 2、render-regression 1、sw-cache 1）
+- 独立审查修复后复验：图片上限调为 3MB 且请求体上限 4.5MB，daily/jottings revision 同步与 pending 核对 UI 已通过上述测试；未对真实 Vercel 运行 4.5MB 平台限制复验。
 - 未运行项与剩余风险：真实 Vercel 部署与 WAF/Upstash/生产 Node 复核；S3 任务 ID/跨日/客户端竞态与 Markdown 修复；S4 规模/文档/CI；真实设备与受信离线 V12；完整 CSP 未实现。
 - 回退：停止新写入入口并恢复 S2 提交前版本时，保留 `pending_verification` 清单与已确认 commit 回执；不删除测试仓库历史；不修改用户真实数据。
 

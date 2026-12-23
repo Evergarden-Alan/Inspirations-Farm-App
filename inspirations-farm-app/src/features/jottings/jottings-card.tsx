@@ -85,6 +85,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       const detail = (event as CustomEvent<DailyUpdatedDetail>).detail;
       if (detail?.date === date && typeof detail.content === "string") {
         setNotes(parseDailyNotes(detail.content));
+        if (typeof detail.sha === "string") setDailySha(detail.sha || null);
         return;
       }
       void fetchNotes();

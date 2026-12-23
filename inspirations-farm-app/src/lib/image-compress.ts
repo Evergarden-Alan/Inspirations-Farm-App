@@ -10,10 +10,11 @@
  *     re-encoded at ~q0.85 — WebP when the image has transparency, JPEG
  *     (white matte) otherwise.
  *   - Anything over MAX_UPLOAD_BYTES is rejected up front (matches the
- *     server cap; production deploys on Vercel with a 4.5MB body limit).
+ *     server cap; the operations API JSON base64-encodes bytes and must stay
+ *     below Vercel's 4.5MB body limit).
  */
 
-export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 export const PASSTHROUGH_BYTES = 1024 * 1024;
 export const MAX_DIMENSION = 2000;
 
@@ -25,7 +26,7 @@ export type CompressPlan =
 /** Decide what to do with an upload from its declared type + size. */
 export function planCompression(input: { type: string; size: number }): CompressPlan {
   if (input.size > MAX_UPLOAD_BYTES) {
-    return { mode: "reject", reason: "图片超过 4MB 上限" };
+    return { mode: "reject", reason: "图片超过 3MB 上限" };
   }
   if (input.type === "image/gif") {
     return { mode: "passthrough" }; // animated — never re-encode
@@ -155,7 +156,7 @@ export async function compressImage(file: File): Promise<File> {
   }
   if (!blob) throw new Error("图片编码失败");
   if (blob.size > MAX_UPLOAD_BYTES) {
-    throw new Error("压缩后仍超过 4MB，请换一张更小的图片");
+    throw new Error("压缩后仍超过 3MB，请换一张更小的图片");
   }
 
   return new File([blob], `upload.${ext}`, {
