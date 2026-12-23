@@ -59,32 +59,6 @@ export class GitHubRateLimitError extends GitHubApiError {
   }
 }
 
-/** Retry a write operation on HTTP 409 (stale SHA). The operation `fn` must
- *  GET the current SHA + content internally before its PUT; on a 409 the file
- *  changed between that GET and the PUT, so we retry and `fn` re-GETs the
- *  fresh SHA + content. Max 2 attempts.
- *
- *  The GET inside `fn` is necessary, not redundant: the write methods here edit
- *  YAML frontmatter, so they need the file's raw content, which callers don't
- *  supply. There is therefore no caller-held SHA to short-circuit the GET with,
- *  and this helper takes no `initialSha`. */
-export async function withConflictRetry<T>(fn: () => Promise<T>): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await fn();
-    } catch (err: unknown) {
-      lastErr = err;
-      if (err instanceof GitHubConflictError) {
-        // Stale SHA — retry; fn will re-GET the fresh SHA + content.
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastErr;
-}
-
 /** Parameterised variant of githubFetch for callers targeting a repo other
  *  than the default vault (REPO_OWNER/REPO_NAME). Same auth headers, base
  *  URL, and error mapping as githubFetch. */
@@ -184,19 +158,9 @@ export async function githubFetchRaw(
 
 // ── Base64 codec (GitHub Contents API exchanges base64-encoded UTF-8) ────
 
-/** Encode a UTF-8 string to base64 (for GitHub Contents API PUT bodies). */
-export function encodeBase64(text: string): string {
-  return Buffer.from(text, "utf-8").toString("base64");
-}
-
 /** Decode a base64 string back to UTF-8 (for GitHub Contents API GET responses). */
 export function decodeBase64(b64: string): string {
   return Buffer.from(b64, "base64").toString("utf-8");
-}
-
-/** Encode raw bytes to base64 (binary uploads — e.g. image attachments). */
-export function encodeBase64Bytes(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64");
 }
 
 // ── Raw API response shapes ─────────────────────────────────────────────

@@ -9,12 +9,13 @@ Done
 - S2 Task 6: atomic attachImage operation
 - S2 Task 7: operations HTTP API and legacy mutation endpoint removal
 - S2 Task 8: client operations helper and UI migration
+- S2 Task 9: legacy Contents write layer removed
 
 Doing
-- S2 legacy write layer removal (Task 9 next)
+- S2 test-vault integration and verification (Task 10 next)
 
 Next
-- S2 Tasks 9-10, then write and review phase-3-implementation-plan.md
+- S2 Task 10 verification record, then write and review phase-3-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence

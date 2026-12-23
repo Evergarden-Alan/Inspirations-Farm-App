@@ -135,45 +135,6 @@ test("focus metadata updates preserve an existing daily jotting", () => {
   assert.match(updated, /- \[ \] 背单词 ⏱️19m/);
 });
 
-test("full daily updates send the caller SHA without a preflight replacement", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const originalEnv = {
-    pat: process.env.GITHUB_PAT,
-    owner: process.env.REPO_OWNER,
-    repo: process.env.REPO_NAME,
-  };
-  const requests = [];
-
-  process.env.GITHUB_PAT = "test-token";
-  process.env.REPO_OWNER = "test-owner";
-  process.env.REPO_NAME = "test-repo";
-  globalThis.fetch = async (url, options) => {
-    requests.push({ url, options });
-    return Response.json({ content: { sha: "server-result-sha" } });
-  };
-
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-    for (const [key, value] of Object.entries(originalEnv)) {
-      const envKey = key === "pat" ? "GITHUB_PAT" : key === "owner" ? "REPO_OWNER" : "REPO_NAME";
-      if (value === undefined) delete process.env[envKey];
-      else process.env[envKey] = value;
-    }
-  });
-
-  const { updateDailyJournal } = await import("../src/lib/github.ts");
-  const result = await updateDailyJournal(
-    "Journal/Daily/2026-07-28.md",
-    "caller-sha",
-    "latest caller content"
-  );
-
-  assert.deepEqual(result, { sha: "server-result-sha" });
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].options.method, "PUT");
-  assert.equal(JSON.parse(requests[0].options.body).sha, "caller-sha");
-});
-
 // ── Daily notes: continuation-aware parsing + image insertion ────────────
 
 const NOTES_DOC = [
