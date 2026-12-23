@@ -10,6 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { getSurvivalLabel, getSurvivalColor } from "@/lib/time";
 import { apiFetch, apiOperation, AuthError } from "@/lib/api";
+import { createRequestGate } from "@/lib/request-generation";
+import {
+  createSourceId,
+  DAILY_UPDATED_EVENT,
+  INSPIRATION_UPDATED_EVENT,
+  type DailyUpdatedDetail,
+  type InspirationUpdatedDetail,
+} from "@/lib/content-events";
 import { toast } from "@/components/app-shell/toast";
 import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
@@ -74,12 +82,16 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const router = useRouter();
   const { viewDate } = useLogicalDay();
+  const [sourceId] = useState(createSourceId);
+  const gateRef = useRef(createRequestGate());
 
   // ── Fetch list ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
+    const token = gateRef.current.begin();
     try {
       const res = await apiFetch("/api/github");
       const data = await res.json();
+      if (!gateRef.current.isLatest(token)) return;
       if (data.ok) {
         setItems(
           data.items.filter((i: Inspiration) => i.status !== "completed")
@@ -88,9 +100,9 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         setError(data.error ?? "Failed to load");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (gateRef.current.isLatest(token) && !(err instanceof AuthError)) setError("Network error");
     } finally {
-      setLoading(false);
+      if (gateRef.current.isLatest(token)) setLoading(false);
     }
   }, []);
 
@@ -100,16 +112,17 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       : undefined;
 
     // Listen for inspiration updates from other components (e.g. task archive)
-    function handleUpdate() {
-      fetchItems();
+    function handleUpdate(event: Event) {
+      const detail = (event as CustomEvent<InspirationUpdatedDetail>).detail;
+      if (detail?.sourceId === sourceId) return;
+      void fetchItems();
     }
-    window.addEventListener("inspiration:updated", handleUpdate);
+    window.addEventListener(INSPIRATION_UPDATED_EVENT, handleUpdate);
     return () => {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
-      window.removeEventListener("inspiration:updated", handleUpdate);
+      window.removeEventListener(INSPIRATION_UPDATED_EVENT, handleUpdate);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fetchItems, initialItems, sourceId]);
 
   // ── Create inspiration ──────────────────────────────
   async function handlePlant() {
@@ -292,7 +305,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   // ── Append patch ─────────────────────────────────────
   const [appendingId, setAppendingId] = useState<string | null>(null);
-  const [appendText, setAppendText] = useState("");
+  const [appendDrafts, setAppendDrafts] = useState<Record<string, string>>({});
 
   async function handlePushToDaily(item: Inspiration) {
     setPushingId(item.id);
@@ -309,7 +322,16 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       );
       if (result.ok) {
         toast.success("已推送到今日日程 ✓");
-        window.dispatchEvent(new CustomEvent("daily:updated"));
+        const content = String(result.result?.content ?? "");
+        const sha = String(result.result?.sha ?? "");
+        const path = String(result.result?.path ?? "");
+        if (content && sha && path) {
+          window.dispatchEvent(
+            new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+              detail: { sourceId, date, path, sha, content },
+            })
+          );
+        }
         router.refresh();
       } else if (result.code === "DUPLICATE_IDEA") {
         toast.info("此灵感已在今日日程中");
@@ -327,7 +349,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   // ── Append patch ─────────────────────────────────────
   async function handleAppend(item: Inspiration) {
-    const text = appendText.trim();
+    const text = (appendDrafts[item.id] ?? "").trim();
     if (!text) return;
 
     setActionLoading(item.sha);
@@ -340,8 +362,12 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         { targetId: item.id, baseRevision: item.sha },
       );
       if (result.ok && result.state !== "noop") {
-        setAppendText("");
-        setAppendingId(null);
+        setAppendDrafts((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setAppendingId((current) => current === item.id ? null : current);
         const patch = result.result?.patch as { time: string; content: string } | undefined;
         const sha = String(result.result?.sha ?? item.sha);
         if (patch) {
@@ -355,8 +381,12 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         }
         router.refresh();
       } else if (result.ok) {
-        setAppendText("");
-        setAppendingId(null);
+        setAppendDrafts((prev) => {
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setAppendingId((current) => current === item.id ? null : current);
       } else if (result.state === "pending_verification") {
         setError("结果待确认，请刷新核对");
       } else {
@@ -371,7 +401,10 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   function handleAppendToggle(item: Inspiration | null) {
     setAppendingId(item?.id ?? null);
-    setAppendText("");
+  }
+
+  function handleAppendTextChange(itemId: string, text: string) {
+    setAppendDrafts((prev) => ({ ...prev, [itemId]: text }));
   }
 
   // ── Filtering ───────────────────────────────────────
@@ -687,11 +720,11 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                   onPush={handlePushToDaily}
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
-                  onAppendTextChange={setAppendText}
+                  onAppendTextChange={(text) => handleAppendTextChange(item.id, text)}
                   disabled={actionLoading === item.sha}
                   pushing={pushingId === item.id}
                   appending={appendingId === item.id}
-                  appendText={appendText}
+                  appendText={appendDrafts[item.id] ?? ""}
                 />
               </motion.div>
             ))}
@@ -713,11 +746,11 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                   onPush={handlePushToDaily}
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
-                  onAppendTextChange={setAppendText}
+                  onAppendTextChange={(text) => handleAppendTextChange(item.id, text)}
                   disabled={actionLoading === item.sha}
                   pushing={pushingId === item.id}
                   appending={appendingId === item.id}
-                  appendText={appendText}
+                  appendText={appendDrafts[item.id] ?? ""}
                 />
               </div>
             )}

@@ -7,6 +7,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, apiOperation, AuthError } from "@/lib/api";
 import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
+import { createRequestGate } from "@/lib/request-generation";
+import { clearDateDraft, loadDateDraft, saveDateDraft } from "@/lib/date-drafts";
+import { createSourceId, DAILY_UPDATED_EVENT, type DailyUpdatedDetail } from "@/lib/content-events";
 import { parseDailyNotes, type DailyNote } from "@/lib/markdown-utils";
 import { compressImage } from "@/lib/image-compress";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
@@ -16,13 +19,6 @@ interface JottingsCardProps {
     notes: DailyNote[];
     dailyExists: boolean;
   };
-}
-
-interface DailyUpdatedDetail {
-  date: string;
-  path: string;
-  sha: string;
-  content: string;
 }
 
 /** The note an upload should attach to: first-line text + occurrence index
@@ -49,31 +45,35 @@ async function fileToBase64(file: Blob): Promise<string> {
 }
 
 export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
+  const { viewDate: date } = useLogicalDay();
+  const [sourceId] = useState(createSourceId);
+  const gateRef = useRef(createRequestGate());
   const [notes, setNotes] = useState<DailyNote[]>(() => initialNotes?.notes ?? []);
   const [dailySha, setDailySha] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialNotes);
-  const [noteText, setNoteText] = useState("");
+  const [noteText, setNoteText] = useState(() => loadDateDraft("jottings-note", date));
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
-  const { viewDate: date } = useLogicalDay();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<{ time: string; text: string; occurrence: number } | null>(null);
 
   // ── Fetch ───────────────────────────────────────────
   const fetchNotes = useCallback(async () => {
+    const token = gateRef.current.begin();
     try {
       const res = await apiFetch(`/api/daily?date=${date}`);
       const data = await res.json();
+      if (!gateRef.current.isLatest(token)) return;
       if (data.ok) {
         setNotes(data.notes ?? []);
         setDailySha(data.exists ? data.sha ?? null : null);
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (gateRef.current.isLatest(token) && !(err instanceof AuthError)) setError("Network error");
     } finally {
-      setLoading(false);
+      if (gateRef.current.isLatest(token)) setLoading(false);
     }
   }, [date]);
 
@@ -83,19 +83,27 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     // Refresh when another component modifies the daily journal
     function handleDailyUpdate(event: Event) {
       const detail = (event as CustomEvent<DailyUpdatedDetail>).detail;
-      if (detail?.date === date && typeof detail.content === "string") {
+      if (detail?.sourceId === sourceId) return;
+      if (
+        detail?.date === date &&
+        typeof detail.content === "string" &&
+        typeof detail.sha === "string" &&
+        typeof detail.path === "string"
+      ) {
         setNotes(parseDailyNotes(detail.content));
-        if (typeof detail.sha === "string") setDailySha(detail.sha || null);
+        setDailySha(detail.sha || null);
         return;
       }
-      void fetchNotes();
+      if (detail?.date === date) void fetchNotes();
     }
-    window.addEventListener("daily:updated", handleDailyUpdate);
+    window.addEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
+    const draftTimer = setTimeout(() => setNoteText(loadDateDraft("jottings-note", date)), 0);
     return () => {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
-      window.removeEventListener("daily:updated", handleDailyUpdate);
+      if (draftTimer) clearTimeout(draftTimer);
+      window.removeEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
     };
-  }, [date, fetchNotes]);
+  }, [date, fetchNotes, sourceId]);
 
   // ── Add note ────────────────────────────────────────
   async function handleAddNote() {
@@ -115,11 +123,12 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         const sha = String(result.result?.sha ?? "");
         const path = String(result.result?.path ?? "");
         setNoteText("");
+        clearDateDraft("jottings-note", date);
         setDailySha(sha || null);
         setNotes(parseDailyNotes(content));
         window.dispatchEvent(
-          new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-            detail: { date, path, sha, content },
+          new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+            detail: { sourceId, date, path, sha, content },
           })
         );
       } else if (result.state === "pending_verification") {
@@ -160,8 +169,8 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           setDailySha(sha || null);
           setNotes(parseDailyNotes(content));
           window.dispatchEvent(
-            new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-              detail: { date, path, sha, content },
+            new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+              detail: { sourceId, date, path, sha, content },
             })
           );
         } else if (result.state === "pending_verification") {
@@ -177,7 +186,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         setUploadingKey(null);
       }
     },
-    [date, dailySha]
+    [date, dailySha, sourceId]
   );
 
   function handleInduct(index: number) {
@@ -304,7 +313,11 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           <Textarea
             placeholder="记一笔杂记...（Shift+Enter 换行）"
             value={noteText}
-            onChange={(e) => setNoteText(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setNoteText(value);
+              saveDateDraft("jottings-note", date, value);
+            }}
             onKeyDown={(e) => {
               // Enter submits; Shift+Enter keeps the default newline. Skip
               // while the IME is composing — Enter confirms 候选词, not submit.

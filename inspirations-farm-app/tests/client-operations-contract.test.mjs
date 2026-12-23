@@ -55,3 +55,20 @@ test("daily pending operations are surfaced and verified before replay", () => {
   assert.match(daily, /核对结果/);
   assert.ok(!daily.includes('result.state === "pending_verification" ? 503'));
 });
+
+test("client requests use generation gates, sourced events and per-idea append drafts", () => {
+  const daily = read("../src/features/daily/daily-dashboard.tsx");
+  const jottings = read("../src/features/jottings/jottings-card.tsx");
+  const feed = read("../src/features/inspirations/inspiration-feed.tsx");
+  for (const source of [daily, jottings, feed]) {
+    assert.match(source, /createRequestGate/);
+    assert.match(source, /sourceId/);
+    assert.match(source, /detail\??\.sourceId/);
+  }
+  assert.ok(!daily.includes('new CustomEvent("daily:updated")'));
+  assert.ok(!jottings.includes('new CustomEvent("daily:updated")'));
+  assert.match(jottings, /loadDateDraft|saveDateDraft/);
+  assert.match(feed, /appendDrafts/);
+  assert.match(feed, /appendDrafts\[item\.id\]/);
+  assert.ok(!feed.includes('const [appendText, setAppendText] = useState("")'));
+});

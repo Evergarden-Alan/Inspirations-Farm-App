@@ -14,6 +14,14 @@ import { Input } from "@/components/ui/input";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
 import { apiFetch, apiOperation, getOperationStatus, AuthError } from "@/lib/api";
 import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
+import { createRequestGate } from "@/lib/request-generation";
+import {
+  createSourceId,
+  DAILY_UPDATED_EVENT,
+  INSPIRATION_UPDATED_EVENT,
+  type DailyUpdatedDetail,
+  type InspirationUpdatedDetail,
+} from "@/lib/content-events";
 import {
   createTaskLocator,
   insertSubtaskLine,
@@ -54,13 +62,6 @@ interface DailyDashboardProps {
     content?: string;
     tasks?: DailyTask[];
   };
-}
-
-interface DailyUpdatedDetail {
-  date: string;
-  path: string;
-  sha: string;
-  content: string;
 }
 
 interface FocusSession {
@@ -156,6 +157,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [focusRecovery, setFocusRecovery] = useState<FocusRecovery | null>(null);
   const recoveryCheckedRef = useRef(false);
   const { viewDate: date } = useLogicalDay();
+  const [sourceId] = useState(createSourceId);
+  const gateRef = useRef(createRequestGate());
   const loadedDateRef = useRef(date);
   const busy = acting || pendingOperationId !== null;
 
@@ -201,8 +204,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   function publishDaily(content: string, sha: string, path: string) {
     setState({ exists: true, path, sha, content, tasks: parseTasks(content) });
     window.dispatchEvent(
-      new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-        detail: { date, path, sha, content },
+      new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+        detail: { sourceId, date, path, sha, content },
       })
     );
   }
@@ -220,9 +223,19 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const status = await getOperationStatus(pendingOperationId);
       if (status.state === "committed") {
         setPendingOperationId(null);
-        await fetchJournal();
-        window.dispatchEvent(new CustomEvent("daily:updated"));
-        window.dispatchEvent(new CustomEvent("inspiration:updated"));
+        const latest = await fetchJournal();
+        if (latest?.exists && latest.path && latest.sha && latest.content) {
+          window.dispatchEvent(
+            new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+              detail: { sourceId, date, path: latest.path, sha: latest.sha, content: latest.content },
+            })
+          );
+        }
+        window.dispatchEvent(
+          new CustomEvent<InspirationUpdatedDetail>(INSPIRATION_UPDATED_EVENT, {
+            detail: { sourceId },
+          })
+        );
       } else {
         setError("结果仍未确认，请稍后重新核对");
       }
@@ -292,9 +305,11 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   // ── Fetch ───────────────────────────────────────────
   const fetchJournal = useCallback(async () => {
+    const token = gateRef.current.begin();
     try {
       const res = await apiFetch(`/api/daily?date=${date}`);
       const data = await res.json();
+      if (!gateRef.current.isLatest(token)) return null;
       if (data.ok) {
         setDeleteConfirmFor(null);
         setState({
@@ -307,10 +322,19 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       } else {
         setError(data.error ?? "Failed to load");
       }
+      return data as {
+        ok?: boolean;
+        exists?: boolean;
+        path?: string;
+        sha?: string;
+        content?: string;
+        tasks?: DailyTask[];
+      };
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (gateRef.current.isLatest(token) && !(err instanceof AuthError)) setError("Network error");
+      return null;
     } finally {
-      setLoading(false);
+      if (gateRef.current.isLatest(token)) setLoading(false);
     }
   }, [date]);
 
@@ -321,6 +345,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
     function handleDailyUpdate(event: Event) {
       const detail = (event as CustomEvent<DailyUpdatedDetail>).detail;
+      if (detail?.sourceId === sourceId) return;
       if (
         detail?.date === date &&
         typeof detail.path === "string" &&
@@ -337,14 +362,14 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         });
         return;
       }
-      void fetchJournal();
+      if (detail?.date === date) void fetchJournal();
     }
-    window.addEventListener("daily:updated", handleDailyUpdate);
+    window.addEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
     return () => {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
-      window.removeEventListener("daily:updated", handleDailyUpdate);
+      window.removeEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
     };
-  }, [date, fetchJournal, initialDaily]);
+  }, [date, fetchJournal, initialDaily, sourceId]);
 
   useEffect(() => {
     if (loadedDateRef.current === date) return;
@@ -427,7 +452,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         const path = String(result.result?.path ?? state.path);
         publishDaily(content, sha, path);
         if (Array.isArray(result.result?.archivedIdeaIds) && result.result.archivedIdeaIds.length > 0) {
-          window.dispatchEvent(new CustomEvent("inspiration:updated"));
+          window.dispatchEvent(new CustomEvent<InspirationUpdatedDetail>(INSPIRATION_UPDATED_EVENT, { detail: { sourceId } }));
         }
       }, 2);
     } catch (err) {
@@ -620,8 +645,14 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         const path = String(result.result?.path ?? state.path);
         publishDaily(content, sha, path);
       } else {
-        await fetchJournal();
-        window.dispatchEvent(new CustomEvent("daily:updated"));
+        const latest = await fetchJournal();
+        if (latest?.exists && latest.path && latest.sha && latest.content) {
+          window.dispatchEvent(
+            new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+              detail: { sourceId, date, path: latest.path, sha: latest.sha, content: latest.content },
+            })
+          );
+        }
       }
     } catch (err) {
       if (!(err instanceof AuthError)) {
