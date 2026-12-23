@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { getBeijingDateTimeString, getBeijingTimestamp } from "./beijing-time";
 import {
   EXT_BY_TYPE,
@@ -6,19 +8,24 @@ import {
   getAttachmentsDir,
   sniffImageType,
 } from "./attachments";
-import { deleteTaskSubtreeAtLine } from "./cascade";
+import { cascadeSetAtLine, deleteTaskSubtreeAtLine } from "./cascade";
 import { applyFocusSessionDurations, FocusSessionApplyError } from "./focus-session";
 import { gitBlobOid, type RepoSnapshot } from "./github-graphql";
 import {
   appendInspirationPatchLine,
+  appendTaskIdAtLine,
+  assertUniqueTaskIds,
+  DuplicateTaskIdError,
   extractTitle,
   insertImageAfterDailyNote,
   insertIntoDailyNotesSection,
   insertIntoDailySection,
+  insertSubtaskLine,
   locateTask,
   parseMarkdown,
   parseTasks,
   setFrontmatterField,
+  type DailyTask,
   type DailyTaskLocator,
 } from "./markdown-utils";
 import type { OperationDefinition, OperationKind, OperationRequest } from "./operation-engine";
@@ -27,6 +34,7 @@ import {
   MAX_DAILY_DOCUMENT_BYTES,
   MAX_PATCH_LENGTH,
   MAX_SYNC_IDEAS,
+  MAX_TASK_TEXT_LENGTH,
   OperationError,
   assertBase64ImageSize,
   attachmentPath,
@@ -36,7 +44,9 @@ import {
   dailyPath,
   inspirationPath,
   isValidIdeaId,
+  isValidPriority,
   isValidStatus,
+  isValidTaskId,
   normalizeTags,
   requireBaseRevision,
   requireDate,
@@ -86,17 +96,74 @@ function requireDailyDocument(value: unknown): string {
   return value;
 }
 
-function isDailyTaskLocator(value: unknown): value is DailyTaskLocator {
-  if (!value || typeof value !== "object") return false;
+function requireTaskLocator(value: unknown): DailyTaskLocator {
+  if (!value || typeof value !== "object") {
+    throw new OperationError(400, "INVALID_TASK", "Invalid task locator");
+  }
   const task = value as Partial<DailyTaskLocator>;
-  return (
+  const validBase =
     typeof task.lineNumber === "number" &&
     Number.isInteger(task.lineNumber) &&
     task.lineNumber >= 0 &&
     typeof task.text === "string" &&
     typeof task.indent === "string" &&
-    (typeof task.parentText === "string" || task.parentText === null)
-  );
+    (typeof task.parentText === "string" || task.parentText === null);
+  const validTaskId = task.taskId === undefined || task.taskId === null ||
+    (typeof task.taskId === "string" && isValidTaskId(task.taskId));
+  const validLevel = task.indentLevel === undefined ||
+    (typeof task.indentLevel === "number" && Number.isInteger(task.indentLevel) && task.indentLevel >= 0);
+  const validOccurrence = task.occurrence === undefined ||
+    (typeof task.occurrence === "number" && Number.isInteger(task.occurrence) && task.occurrence >= 0);
+  const validParentOccurrence = task.parentOccurrence === undefined || task.parentOccurrence === null ||
+    (typeof task.parentOccurrence === "number" && Number.isInteger(task.parentOccurrence) && task.parentOccurrence >= 0);
+  if (!validBase || !validTaskId || !validLevel || !validOccurrence || !validParentOccurrence) {
+    throw new OperationError(400, "INVALID_TASK", "Invalid task locator");
+  }
+  return task as DailyTaskLocator;
+}
+
+function requireTaskText(value: unknown): string {
+  const text = requireString(value, "text", MAX_TASK_TEXT_LENGTH);
+  if (/[\r\n]/.test(text)) {
+    throw new OperationError(400, "INVALID_TASK_TEXT", "Task text must be a single line");
+  }
+  return text;
+}
+
+function validateTaskContent(content: string): DailyTask[] {
+  const tasks = parseTasks(content);
+  try {
+    assertUniqueTaskIds(tasks);
+  } catch (error) {
+    if (error instanceof DuplicateTaskIdError) {
+      throw new OperationError(409, "DUPLICATE_TASK_ID", "Daily journal contains duplicate task ids");
+    }
+    throw error;
+  }
+  return tasks;
+}
+
+function assignIdsToChangedTasks(
+  oldContent: string,
+  newContent: string,
+  mapLine: (newLine: number) => number = (line) => line
+): string {
+  const oldLines = oldContent.split("\n");
+  const newTasks = parseTasks(newContent);
+  let content = newContent;
+  for (const task of newTasks) {
+    if (task.taskId) continue;
+    const oldLine = oldLines[mapLine(task.lineNumber)];
+    const currentLine = content.split("\n")[task.lineNumber];
+    if (currentLine !== oldLine) {
+      content = appendTaskIdAtLine(content, task.lineNumber, randomUUID());
+    }
+  }
+  return content;
+}
+
+function taskLineTask(content: string, lineNumber: number): DailyTask | undefined {
+  return parseTasks(content).find((task) => task.lineNumber === lineNumber);
 }
 
 function completedLinkedIdeaIds(content: string): string[] {
@@ -236,6 +303,131 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       };
     },
   },
+  addTask: {
+    paths: (request) => [dailyPath(requireDate(request.targetDate)), templatePath()],
+    primaryPath: (request) => dailyPath(requireDate(request.targetDate)),
+    plan: (snapshot, request) => {
+      const date = requireDate(request.targetDate);
+      const payload = payloadObject(request);
+      const text = requireTaskText(payload.text);
+      const priority = payload.priority ?? "p2";
+      if (!isValidPriority(priority)) throw new OperationError(400, "INVALID_PRIORITY", "Invalid priority");
+      const daily = readDaily(snapshot, date);
+      requireRevisionForExisting(daily.file ?? undefined, request);
+      validateTaskContent(daily.content);
+      const taskId = randomUUID();
+      const prioritySuffix = priority !== "p2" ? ` #${priority}` : "";
+      const updated = insertIntoDailySection(daily.content, `- [ ] ${text}${prioritySuffix} ^if-${taskId}`);
+      return {
+        summary: `Add task to ${date}`,
+        additions: [textAddition(daily.path, updated)],
+        deletions: [],
+        result: { path: daily.path, content: updated, sha: gitBlobOid(updated), date, taskId },
+      };
+    },
+  },
+  addSubtask: {
+    paths: (request) => [dailyPath(requireDate(request.targetDate)), templatePath()],
+    primaryPath: (request) => dailyPath(requireDate(request.targetDate)),
+    plan: (snapshot, request) => {
+      const date = requireDate(request.targetDate);
+      const path = dailyPath(date);
+      const file = snapshot.files.get(path);
+      if (!file) throw new OperationError(404, "TARGET_NOT_FOUND", "Daily journal does not exist");
+      requireBaseRevision(request.baseRevision);
+      if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
+      const payload = payloadObject(request);
+      const parentLocator = requireTaskLocator(payload.parent);
+      const text = requireTaskText(payload.text);
+      const tasks = validateTaskContent(file.text);
+      const located = locateTask(tasks, parentLocator);
+      if (!located) throw new OperationError(409, "TASK_NOT_FOUND", "Parent task was not found");
+      let content = file.text;
+      let parentTaskId = located.taskId;
+      if (!parentTaskId) {
+        parentTaskId = randomUUID();
+        content = appendTaskIdAtLine(content, located.lineNumber, parentTaskId);
+      }
+      const parentTask = taskLineTask(content, located.lineNumber);
+      if (!parentTask) throw new OperationError(409, "TASK_NOT_FOUND", "Parent task was not found");
+      const childTaskId = randomUUID();
+      const updated = insertSubtaskLine(content, parentTask, `${text} ^if-${childTaskId}`);
+      return {
+        summary: `Add subtask to ${date}`,
+        additions: [textAddition(path, updated)],
+        deletions: [],
+        result: { path, content: updated, sha: gitBlobOid(updated), date, parentTaskId, taskId: childTaskId },
+      };
+    },
+  },
+  setTaskDone: {
+    paths: (request) => [dailyPath(requireDate(request.targetDate)), templatePath()],
+    primaryPath: (request) => dailyPath(requireDate(request.targetDate)),
+    expandPaths: (snapshot, request) => {
+      const date = requireDate(request.targetDate);
+      const file = snapshot.files.get(dailyPath(date));
+      if (!file) return [];
+      const ids = new Set<string>();
+      for (const task of parseTasks(file.text)) {
+        if (task.sourceIdeaId && isValidIdeaId(task.sourceIdeaId)) ids.add(task.sourceIdeaId);
+      }
+      return [...ids].map((id) => inspirationPath(id));
+    },
+    plan: (snapshot, request) => {
+      const date = requireDate(request.targetDate);
+      const path = dailyPath(date);
+      const file = snapshot.files.get(path);
+      if (!file) throw new OperationError(404, "TARGET_NOT_FOUND", "Daily journal does not exist");
+      requireBaseRevision(request.baseRevision);
+      if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
+      const payload = payloadObject(request);
+      const locator = requireTaskLocator(payload.task);
+      if (typeof payload.done !== "boolean") throw new OperationError(400, "INVALID_TASK_DONE", "done must be a boolean");
+      const tasks = validateTaskContent(file.text);
+      const located = locateTask(tasks, locator);
+      if (!located) throw new OperationError(409, "TASK_NOT_FOUND", "Task was not found");
+      if (located.done === payload.done) {
+        return {
+          summary: `Set task done on ${date}`,
+          additions: [],
+          deletions: [],
+          result: { path, content: file.text, sha: file.oid, date, taskId: located.taskId, archivedIdeaIds: [], missingIdeaIds: [] },
+        };
+      }
+      const toggled = cascadeSetAtLine(file.text, located.lineNumber, payload.done);
+      const updated = assignIdsToChangedTasks(file.text, toggled);
+      const additions = [textAddition(path, updated)];
+      const oldIds = new Set(completedLinkedIdeaIds(file.text));
+      const newIds = completedLinkedIdeaIds(updated);
+      const archivedIdeaIds: string[] = [];
+      const missingIdeaIds: string[] = [];
+      for (const ideaId of newIds) {
+        if (oldIds.has(ideaId)) continue;
+        const ideaPath = inspirationPath(ideaId);
+        const ideaFile = snapshot.files.get(ideaPath);
+        if (!ideaFile) { missingIdeaIds.push(ideaId); continue; }
+        const { frontmatter } = parseMarkdown(ideaFile.text);
+        if (String(frontmatter.status ?? "active") === "completed") continue;
+        additions.push(textAddition(ideaPath, setFrontmatterField(ideaFile.text, "status", "completed")));
+        archivedIdeaIds.push(ideaId);
+      }
+      const finalTask = taskLineTask(updated, located.lineNumber);
+      return {
+        summary: `Set task done on ${date}`,
+        additions,
+        deletions: [],
+        result: {
+          path,
+          content: updated,
+          sha: gitBlobOid(updated),
+          date,
+          taskId: finalTask?.taskId ?? located.taskId,
+          archivedIdeaIds,
+          missingIdeaIds,
+        },
+      };
+    },
+  },
   deleteTask: {
     paths: (request) => [dailyPath(requireDate(request.targetDate))],
     primaryPath: (request) => dailyPath(requireDate(request.targetDate)),
@@ -247,9 +439,8 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       requireBaseRevision(request.baseRevision);
       if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
       const payload = payloadObject(request);
-      if (!isDailyTaskLocator(payload.task)) throw new OperationError(400, "INVALID_TASK", "Invalid task locator");
-      const task = payload.task as DailyTaskLocator;
-      const located = locateTask(parseTasks(file.text), task);
+      const task = requireTaskLocator(payload.task);
+      const located = locateTask(validateTaskContent(file.text), task);
       if (!located) {
         return {
           summary: `Delete task from ${date}`,
@@ -258,7 +449,14 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
           result: { path, alreadyDeleted: true },
         };
       }
-      const updated = deleteTaskSubtreeAtLine(file.text, located.lineNumber);
+      const deleted = deleteTaskSubtreeAtLine(file.text, located.lineNumber);
+      if (deleted === file.text) {
+        return { summary: `Delete task from ${date}`, additions: [], deletions: [], result: { path, alreadyDeleted: true } };
+      }
+      const removedLines = file.text.split("\n").length - deleted.split("\n").length;
+      const updated = assignIdsToChangedTasks(file.text, deleted, (line) =>
+        line < located.lineNumber ? line : line + removedLines
+      );
       return {
         summary: `Delete task from ${date}`,
         additions: [textAddition(path, updated)],
@@ -282,11 +480,11 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       if (!Array.isArray(payload.sessions) || payload.sessions.length === 0 || payload.sessions.length > 100) {
         throw new OperationError(400, "INVALID_FOCUS_SESSION", "Invalid focus session");
       }
-      const writes = payload.sessions.map((value) => {
+      validateTaskContent(file.text);
+      const allWrites = payload.sessions.map((value) => {
         if (!value || typeof value !== "object") throw new OperationError(400, "INVALID_FOCUS_SESSION", "Invalid focus target");
         const item = value as Record<string, unknown>;
         if (
-          !isDailyTaskLocator(item.task) ||
           typeof item.baseDurationSeconds !== "number" ||
           !Number.isSafeInteger(item.baseDurationSeconds) ||
           item.baseDurationSeconds < 0 ||
@@ -297,11 +495,20 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
           throw new OperationError(400, "INVALID_FOCUS_SESSION", "Invalid focus target");
         }
         return {
-          task: item.task,
+          task: requireTaskLocator(item.task),
           baseDurationSeconds: item.baseDurationSeconds,
           additionalSeconds: item.additionalSeconds,
         };
       });
+      const writes = allWrites.filter((write) => write.additionalSeconds > 0);
+      if (writes.length === 0) {
+        return {
+          summary: `Save focus session ${sessionId} on ${date}`,
+          additions: [],
+          deletions: [],
+          result: { path, content: file.text, sha: file.oid, sessionId, date },
+        };
+      }
       let updated: string;
       try {
         updated = applyFocusSessionDurations(file.text, writes);
@@ -311,6 +518,7 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
         }
         throw error;
       }
+      updated = assignIdsToChangedTasks(file.text, updated);
       return {
         summary: `Save focus session ${sessionId} on ${date}`,
         additions: updated === file.text ? [] : [textAddition(path, updated)],

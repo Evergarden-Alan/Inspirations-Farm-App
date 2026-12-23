@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { OPERATION_DEFINITIONS } from "../src/lib/operation-definitions.ts";
+import { gitBlobOid } from "../src/lib/github-graphql.ts";
+import { OperationError } from "../src/lib/write-contract.ts";
+import { createTaskLocator, parseFrontmatter, parseTasks } from "../src/lib/markdown-utils.ts";
+
+const isoId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const id1 = "11111111-1111-4111-8111-111111111111";
+const daily = "# 当日日程\n\n- [ ] 旧任务 #p1\n\n---\n# 本日总结\n\n## 今日杂记\n";
+const snap = (text = daily, extraFiles = []) => ({
+  headOid: "a".repeat(40),
+  files: new Map([
+    ["Journal/Daily/2026-07-01.md", { path: "Journal/Daily/2026-07-01.md", oid: gitBlobOid(text), text }],
+    ...extraFiles.map((f) => [f.path, { path: f.path, oid: gitBlobOid(f.text), text: f.text }]),
+  ]),
+  directories: new Map(),
+});
+const base = (kind, payload, extra = {}) => ({
+  operationId: "38a7ac32-800e-4ac3-b328-9610214c2565",
+  kind,
+  targetDate: "2026-07-01",
+  targetId: null,
+  baseRevision: gitBlobOid(daily),
+  payload,
+  ...extra,
+});
+const decode = (addition) => Buffer.from(addition.contentsBase64, "base64").toString("utf8");
+const plan = (kind, snapshot, request, context = { now: new Date("2026-07-01T04:00:00Z"), digest: "d".repeat(64) }) =>
+  OPERATION_DEFINITIONS[kind].plan(snapshot, request, context);
+
+test("addTask generates a UUID block ID and inserts a canonical task line", () => {
+  const result = plan("addTask", snap(), base("addTask", { text: "新任务", priority: "p1" }));
+  const updated = decode(result.additions[0]);
+  const added = parseTasks(updated).find((task) => task.displayText === "新任务");
+  assert.match(added.taskId, isoId);
+  assert.equal(result.result.taskId, added.taskId);
+  assert.equal(added.priority, "p1");
+  assert.ok(updated.includes(`^if-${added.taskId}`));
+});
+
+test("addSubtask assigns IDs to a legacy parent and new child in one plan", () => {
+  const content = "# 当日日程\n- [ ] 父任务\n- [ ] 兄弟\n";
+  const tasks = parseTasks(content);
+  const parent = createTaskLocator(tasks[0], tasks);
+  const result = plan(
+    "addSubtask",
+    snap(content),
+    base("addSubtask", { parent, text: "子任务" }, { baseRevision: gitBlobOid(content) }),
+  );
+  const updated = decode(result.additions[0]);
+  const after = parseTasks(updated);
+  const parentAfter = after.find((task) => task.displayText === "父任务");
+  const child = after.find((task) => task.displayText === "子任务");
+  assert.match(parentAfter.taskId, isoId);
+  assert.match(child.taskId, isoId);
+  assert.equal(child.parentId, parentAfter.id);
+  assert.equal(result.result.parentTaskId, parentAfter.taskId);
+  assert.equal(result.result.taskId, child.taskId);
+});
+
+test("setTaskDone assigns IDs to changed legacy tasks and archives completed linked idea in same plan", () => {
+  const content = "[ ] placeholder\n".includes("x") ? "" : "# 当日日程\n- [ ] 父 [[2026-07-01-111111|旧想法]]\n  - [ ] 子\n- [ ] 独立\n";
+  const ideaPath = "Inspirations/2026-07-01-111111.md";
+  const ideaText = "---\ntype: inspiration\nstatus: active\n---\n# 旧想法\n";
+  const tasks = parseTasks(content);
+  const locator = createTaskLocator(tasks[0], tasks);
+  const result = plan(
+    "setTaskDone",
+    snap(content, [{ path: ideaPath, text: ideaText }]),
+    base("setTaskDone", { task: locator, done: true }, { baseRevision: gitBlobOid(content) }),
+    { now: new Date("2026-07-01T04:00:00Z"), digest: "d".repeat(64) },
+  );
+  const updated = decode(result.additions.find((a) => a.path === "Journal/Daily/2026-07-01.md"));
+  const after = parseTasks(updated);
+  assert.equal(after[0].done, true);
+  assert.equal(after[1].done, true);
+  assert.match(after[0].taskId, isoId);
+  assert.match(after[1].taskId, isoId);
+  const idea = decode(result.additions.find((a) => a.path === ideaPath));
+  assert.equal(parseFrontmatter(idea).status, "completed");
+  assert.deepEqual(result.result.archivedIdeaIds, ["2026-07-01-111111"]);
+});
+
+test("setTaskDone is strict about deleted same-name siblings and idempotent for target value", () => {
+  const content = "# 当日日程\n- [ ] 父\n  - [ ] 相同\n  - [ ] 相同\n";
+  const tasks = parseTasks(content);
+  const locator = createTaskLocator(tasks[2], tasks);
+  const deleted = "# 当日日程\n- [ ] 父\n  - [ ] 相同\n";
+  assert.throws(
+    () => plan("setTaskDone", snap(deleted), base("setTaskDone", { task: locator, done: true }, { baseRevision: gitBlobOid(deleted) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "TASK_NOT_FOUND",
+  );
+  const doneContent = `# 当日日程\n- [x] 任务 ^if-${id1}\n`;
+  const doneTask = parseTasks(doneContent)[0];
+  const idempotent = plan(
+    "setTaskDone",
+    snap(doneContent),
+    base("setTaskDone", { task: createTaskLocator(doneTask, [doneTask]), done: true }, { baseRevision: gitBlobOid(doneContent) }),
+  );
+  assert.equal(idempotent.additions.length, 0);
+});
+
+test("duplicate task IDs reject task operations", () => {
+  const content = `# 当日日程\n- [ ] A ^if-${id1}\n- [ ] B ^if-${id1}\n`;
+  assert.throws(
+    () => plan("addTask", snap(content), base("addTask", { text: "C" }, { baseRevision: gitBlobOid(content) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "DUPLICATE_TASK_ID",
+  );
+});
+
+test("saveFocusSession ignores zero seconds and assigns a legacy task ID on positive write", () => {
+  const content = "# 当日日程\n- [ ] 旧任务\n";
+  const task = parseTasks(content)[0];
+  const locator = createTaskLocator(task, [task]);
+  const zero = plan(
+    "saveFocusSession",
+    snap(content),
+    base("saveFocusSession", { sessionId: "s1", sessions: [{ task: locator, baseDurationSeconds: 0, additionalSeconds: 0 }] }, { baseRevision: gitBlobOid(content) }),
+  );
+  assert.equal(zero.additions.length, 0);
+  const positive = plan(
+    "saveFocusSession",
+    snap(content),
+    base("saveFocusSession", { sessionId: "s2", sessions: [{ task: locator, baseDurationSeconds: 0, additionalSeconds: 60 }] }, { baseRevision: gitBlobOid(content) }),
+  );
+  const updated = decode(positive.additions[0]);
+  assert.match(updated, /⏱️1m/);
+  assert.match(updated, /\^if-[0-9a-f-]+/);
+  assert.equal(positive.result.sessionId, "s2");
+});
+
+test("setTaskDone expandPaths includes linked inspiration files", () => {
+  const content = `# 当日日程\n- [ ] 任务 [[2026-07-01-111111|想法]]\n`;
+  const paths = OPERATION_DEFINITIONS.setTaskDone.expandPaths(
+    snap(content),
+    base("setTaskDone", { task: createTaskLocator(parseTasks(content)[0], parseTasks(content)), done: true }, { baseRevision: gitBlobOid(content) }),
+    { now: new Date() },
+  );
+  assert.deepEqual(paths, ["Inspirations/2026-07-01-111111.md"]);
+});

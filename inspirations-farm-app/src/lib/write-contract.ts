@@ -5,6 +5,7 @@ import { MAX_FILE_BYTES, getAttachmentsDir, isSafeAttachmentFilename } from "./a
 import { stripStalePlaceholder } from "./markdown-utils";
 
 export const MAX_CONTENT_LENGTH = 10000;
+export const MAX_TASK_TEXT_LENGTH = 2000;
 export const MAX_PATCH_LENGTH = 10000;
 export const MAX_DAILY_DOCUMENT_BYTES = 256 * 1024;
 export const MAX_TAGS = 10;
