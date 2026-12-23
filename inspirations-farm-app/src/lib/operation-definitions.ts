@@ -1,8 +1,9 @@
-import { getBeijingDateTimeString } from "./beijing-time";
+import { getBeijingDateTimeString, getBeijingTimestamp } from "./beijing-time";
 import { deleteTaskSubtreeAtLine } from "./cascade";
 import { applyFocusSessionDurations, FocusSessionApplyError } from "./focus-session";
 import { gitBlobOid, type RepoSnapshot } from "./github-graphql";
 import {
+  appendInspirationPatchLine,
   extractTitle,
   insertIntoDailyNotesSection,
   insertIntoDailySection,
@@ -16,12 +17,17 @@ import type { OperationDefinition, OperationKind, OperationRequest } from "./ope
 import {
   MAX_CONTENT_LENGTH,
   MAX_DAILY_DOCUMENT_BYTES,
+  MAX_PATCH_LENGTH,
+  MAX_SYNC_IDEAS,
   OperationError,
   buildDailyTemplate,
+  buildInspirationMarkdown,
   buildWikiLink,
   dailyPath,
   inspirationPath,
   isValidIdeaId,
+  isValidStatus,
+  normalizeTags,
   requireBaseRevision,
   requireDate,
   requireIdeaId,
@@ -89,6 +95,17 @@ function completedLinkedIdeaIds(content: string): string[] {
     if (task.done && task.sourceIdeaId && isValidIdeaId(task.sourceIdeaId)) ids.add(task.sourceIdeaId);
   }
   return [...ids];
+}
+
+function requireIdeaTarget(request: OperationRequest): string {
+  return requireIdeaId(request.targetId);
+}
+
+function validateSyncIdeaIds(payload: Record<string, unknown>): string[] {
+  if (!Array.isArray(payload.ideaIds) || payload.ideaIds.length === 0 || payload.ideaIds.length > MAX_SYNC_IDEAS) {
+    throw new OperationError(400, "INVALID_IDEA_IDS", "Invalid ideaIds");
+  }
+  return [...new Set(payload.ideaIds.map((value) => requireIdeaId(value)))];
 }
 
 export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefinition>> = {
@@ -289,6 +306,127 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
         additions: updated === file.text ? [] : [textAddition(path, updated)],
         deletions: [],
         result: { path, content: updated, sha: gitBlobOid(updated), sessionId, date },
+      };
+    },
+  },
+  createInspiration: {
+    paths: (_request, context) => [inspirationPath(getBeijingTimestamp(context.now))],
+    plan: (snapshot, request, context) => {
+      const payload = payloadObject(request);
+      const content = requireString(payload.content, "content", MAX_CONTENT_LENGTH);
+      const priority = payload.priority ?? "p2";
+      if (priority !== "p0" && priority !== "p1" && priority !== "p2" && priority !== "p3") {
+        throw new OperationError(400, "INVALID_PRIORITY", "Invalid priority");
+      }
+      const tags = normalizeTags(payload.tags);
+      const ideaId = getBeijingTimestamp(context.now);
+      const path = inspirationPath(ideaId);
+      if (snapshot.files.has(path)) {
+        throw new OperationError(409, "ID_CONFLICT", "An inspiration with this timestamp id already exists");
+      }
+      const markdown = buildInspirationMarkdown({
+        content,
+        priority,
+        tags,
+        createdAt: getBeijingDateTimeString(context.now),
+      });
+      return {
+        summary: `Create inspiration ${ideaId}`,
+        additions: [textAddition(path, markdown)],
+        deletions: [],
+        result: { id: ideaId, path, sha: gitBlobOid(markdown), content, title: content, priority, tags },
+      };
+    },
+  },
+  appendInspirationPatch: {
+    paths: (request) => [inspirationPath(requireIdeaTarget(request))],
+    primaryPath: (request) => inspirationPath(requireIdeaTarget(request)),
+    plan: (snapshot, request, context) => {
+      const ideaId = requireIdeaTarget(request);
+      const path = inspirationPath(ideaId);
+      const file = snapshot.files.get(path);
+      if (!file) throw new OperationError(404, "IDEA_NOT_FOUND", "Inspiration does not exist");
+      requireBaseRevision(request.baseRevision);
+      if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
+      const content = requireString(payloadObject(request).content, "content", MAX_PATCH_LENGTH);
+      const timeStr = getBeijingDateTimeString(context.now).slice(0, 16);
+      const updated = appendInspirationPatchLine(file.text, `- **${timeStr}** ${content}`);
+      return {
+        summary: `Append patch to ${ideaId}`,
+        additions: [textAddition(path, updated)],
+        deletions: [],
+        result: { path, sha: gitBlobOid(updated), patch: { time: timeStr, content } },
+      };
+    },
+  },
+  setInspirationStatus: {
+    paths: (request) => [inspirationPath(requireIdeaTarget(request))],
+    primaryPath: (request) => inspirationPath(requireIdeaTarget(request)),
+    plan: (snapshot, request) => {
+      const ideaId = requireIdeaTarget(request);
+      const path = inspirationPath(ideaId);
+      const file = snapshot.files.get(path);
+      if (!file) throw new OperationError(404, "IDEA_NOT_FOUND", "Inspiration does not exist");
+      requireBaseRevision(request.baseRevision);
+      if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
+      const payload = payloadObject(request);
+      if (!isValidStatus(payload.status)) throw new OperationError(400, "INVALID_STATUS", "Invalid status");
+      const updated = setFrontmatterField(file.text, "status", payload.status);
+      return {
+        summary: `Set inspiration ${ideaId} status to ${payload.status}`,
+        additions: updated === file.text ? [] : [textAddition(path, updated)],
+        deletions: [],
+        result: { path, sha: gitBlobOid(updated), status: payload.status, id: ideaId },
+      };
+    },
+  },
+  deleteInspiration: {
+    paths: (request) => [inspirationPath(requireIdeaTarget(request))],
+    primaryPath: (request) => inspirationPath(requireIdeaTarget(request)),
+    plan: (snapshot, request) => {
+      const ideaId = requireIdeaTarget(request);
+      const path = inspirationPath(ideaId);
+      const file = snapshot.files.get(path);
+      if (!file) throw new OperationError(404, "IDEA_NOT_FOUND", "Inspiration does not exist");
+      requireBaseRevision(request.baseRevision);
+      if (request.baseRevision !== file.oid) throw new OperationError(409, "STALE_REVISION", "Target revision changed");
+      return {
+        summary: `Delete inspiration ${ideaId}`,
+        additions: [],
+        deletions: [{ path }],
+        result: { path, id: ideaId, deleted: true },
+      };
+    },
+  },
+  syncIdeas: {
+    paths: (request) => validateSyncIdeaIds(payloadObject(request)).map((id) => inspirationPath(id)),
+    plan: (snapshot, request) => {
+      const ids = validateSyncIdeaIds(payloadObject(request));
+      const synced: string[] = [];
+      const skipped: string[] = [];
+      const missing: string[] = [];
+      const additions = [];
+      for (const ideaId of ids) {
+        const path = inspirationPath(ideaId);
+        const file = snapshot.files.get(path);
+        if (!file) {
+          missing.push(ideaId);
+          continue;
+        }
+        const { frontmatter } = parseMarkdown(file.text);
+        if (String(frontmatter.status ?? "active") === "completed") {
+          skipped.push(ideaId);
+          continue;
+        }
+        const updated = setFrontmatterField(file.text, "status", "completed");
+        additions.push(textAddition(path, updated));
+        synced.push(ideaId);
+      }
+      return {
+        summary: `Sync ideas state (${synced.length})`,
+        additions,
+        deletions: [],
+        result: { synced, skipped, missing, errors: [] },
       };
     },
   },

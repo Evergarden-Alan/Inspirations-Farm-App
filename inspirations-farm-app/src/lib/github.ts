@@ -86,6 +86,7 @@ export interface InspirationItem {
   tags: string[]; // tag list, default []
   content: string; // body above ## 追加记录 (excluding the first # heading)
   patches?: InspirationPatch[]; // parsed from ## 追加记录 section
+  parseError?: string;
 }
 
 export interface DailyJournal {
@@ -233,6 +234,50 @@ export async function getRawFile(repoPath: string): Promise<ArrayBuffer> {
   return githubFetchRaw(`/repos/${owner}/${repo}/contents/${repoPath}`);
 }
 
+export function parseInspirationFile(
+  file: { name: string; path: string; sha: string },
+  raw: string,
+): InspirationItem {
+  try {
+    const { frontmatter, body } = parseMarkdown(raw);
+    const title = extractTitle(body);
+    const createdAt = String(frontmatter.create ?? "") || file.name.replace(/\.md$/, "");
+    const stripped = stripHeading(body);
+    const { content, patches } = parseInspirationPatches(stripped, createdAt);
+    const tagsRaw = frontmatter.tags;
+    const tags: string[] = Array.isArray(tagsRaw)
+      ? tagsRaw.filter((t: unknown) => typeof t === "string" && t.length > 0)
+      : typeof tagsRaw === "string" && tagsRaw.length > 0 ? [tagsRaw] : [];
+    return {
+      name: file.name,
+      path: file.path,
+      sha: file.sha,
+      id: file.name.replace(/\.md$/, ""),
+      title: title || content.slice(0, 40),
+      createdAt,
+      status: String(frontmatter.status ?? "active"),
+      priority: String(frontmatter.priority || "p2"),
+      tags,
+      content,
+      patches: patches.length > 0 ? patches : undefined,
+    };
+  } catch (error) {
+    return {
+      name: file.name,
+      path: file.path,
+      sha: file.sha,
+      id: file.name.replace(/\.md$/, ""),
+      title: file.name,
+      createdAt: file.name.replace(/\.md$/, ""),
+      status: "active",
+      priority: "p2",
+      tags: [],
+      content: "",
+      parseError: error instanceof Error ? error.message : "Parse error",
+    };
+  }
+}
+
 /** List inspirations with full content and parsed metadata */
 export async function listInspirationsWithContent(): Promise<
   InspirationItem[]
@@ -242,46 +287,15 @@ export async function listInspirationsWithContent(): Promise<
   const items = (
     await Promise.all(
       files.map(async (f) => {
-        const raw = await getFileContent(f.path);
-        const { frontmatter, body } = parseMarkdown(raw);
-        const title = extractTitle(body);
-
-        // SECURITY: Extract create date ONLY from parsed frontmatter, not from raw
-        // string scan. A raw regex scan would let malicious content in the body
-        // inject a fake "create: <timestamp>" line to manipulate sort order.
-        // gray-matter's date coercion is prevented by JSON_SCHEMA in parseFrontmatter.
-        // Fallback to filename timestamp if frontmatter.create is missing (legacy data).
-        const createdAt = String(frontmatter.create ?? "") || f.name.replace(/\.md$/, "");
-
-        // Parse content and patches, splitting at ## 追加记录
-        const stripped = stripHeading(body);
-        const { content, patches } = parseInspirationPatches(stripped, createdAt);
-
-        const tagsRaw = frontmatter.tags;
-        const tags: string[] = Array.isArray(tagsRaw)
-          ? tagsRaw.filter((t: unknown) => typeof t === "string" && t.length > 0)
-          : typeof tagsRaw === "string" && tagsRaw.length > 0
-            ? [tagsRaw]
-            : [];
-
-        return {
-          name: f.name,
-          path: f.path,
-          sha: f.sha,
-          id: f.name.replace(/\.md$/, ""),
-          title: title || content.slice(0, 40),
-          createdAt,
-          status: String(frontmatter.status ?? "active"),
-          priority: String(frontmatter.priority || "p2"),
-          tags,
-          content,
-          patches: patches.length > 0 ? patches : undefined,
-        };
+        try {
+          return parseInspirationFile(f, await getFileContent(f.path));
+        } catch (error) {
+          return parseInspirationFile(f, `---\n[broken: ${error instanceof Error ? error.message : "load error"}`);
+        }
       })
     )
   ).filter((item) => item.status !== "completed");
 
-  // Sort newest first by createdAt (descending)
   items.sort(
     (a, b) => parseBeijingTime(b.createdAt).getTime() - parseBeijingTime(a.createdAt).getTime()
   );
