@@ -138,13 +138,20 @@ export function parseMarkdown(text: string): ParsedMarkdown {
 
 /** Extract the first # heading text from a markdown body */
 export function extractTitle(body: string): string {
-  const match = body.match(/^#\s+(.*)$/m);
-  return match ? match[1].trim() : "";
+  const root = parseMarkdownAst(body);
+  const heading = root.children.find((child) => child.type === "heading" && child.depth === 1);
+  return heading ? nodeText(heading as { value?: string; children?: unknown[] }).trim() : "";
 }
 
-/** Strip the first # heading line from the body */
+/** Strip the first real H1 heading line from the body, ignoring code blocks. */
 export function stripHeading(body: string): string {
-  return body.replace(/^#\s+.*\n?/m, "").trim();
+  const root = parseMarkdownAst(body);
+  const heading = root.children.find((child) => child.type === "heading" && child.depth === 1);
+  const line = heading?.position?.start.line;
+  if (!line) return body.trim();
+  const lines = body.split("\n");
+  lines.splice(line - 1, 1);
+  return lines.join("\n").trim();
 }
 
 // ── Patch (追加记录) parsing ────────────────────────────
@@ -874,6 +881,7 @@ export function insertIntoDailyNotesSection(
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
+  if (!firstLine) throw new RangeError("Note text is required");
   const noteLine = [
     `- **${time}** ${firstLine}`,
     ...continuations.map((line) => `\t${line}`),
@@ -891,10 +899,15 @@ export function insertIntoDailyNotesSection(
       return content.trimEnd() + "\n\n## 今日杂记\n\n" + noteLine + "\n";
     }
     const summaryStart = summaryStartLine - 1; // 0-based
-    // Skip blank lines after # 本日总结, then insert the new section heading + note
-    let insertAt = summaryStart + 1;
-    while (insertAt < lines.length && lines[insertAt].trim() === "") {
-      insertAt++;
+    const summaryEndLine = findSectionEndLine(
+      root,
+      summaryStartLine,
+      { headingEnds: () => true, thematicBreakEnds: true },
+      lines.length + 1
+    );
+    let insertAt = summaryEndLine - 1; // 0-based; === lines.length at EOF
+    while (insertAt > summaryStart + 1 && lines[insertAt - 1].trim() === "") {
+      insertAt--;
     }
     lines.splice(insertAt, 0, "", "## 今日杂记", "", noteLine);
     return lines.join("\n");
@@ -976,19 +989,48 @@ export function transformWikilinkImages(text: string): string {
     .map((line, index) => {
       if (codeLines.has(index + 1)) return line; // inside a code block
 
-      // Mask inline code spans so backticked embeds aren't rewritten.
+      // Mask arbitrary-length inline code spans so backticked embeds aren't rewritten.
       const spans: string[] = [];
-      const masked = line.replace(/`[^`\n]*`/g, (span) => {
-        spans.push(span);
-        return `\u0000${spans.length - 1}\u0000`;
-      });
+      let masked = "";
+      for (let i = 0; i < line.length; ) {
+        if (line[i] !== "`") {
+          masked += line[i++];
+          continue;
+        }
+        let run = 0;
+        while (line[i + run] === "`") run++;
+        let search = i + run;
+        let close = -1;
+        while (search < line.length) {
+          const idx = line.indexOf("`", search);
+          if (idx === -1) break;
+          let closingRun = 0;
+          while (line[idx + closingRun] === "`") closingRun++;
+          if (closingRun === run) {
+            close = idx;
+            break;
+          }
+          search = idx + closingRun;
+        }
+        if (close === -1) {
+          masked += line.slice(i, i + run);
+          i += run;
+          continue;
+        }
+        spans.push(line.slice(i, close + run));
+        masked += `\u0000${spans.length - 1}\u0000`;
+        i = close + run;
+      }
 
       const rewritten = masked.replace(embedRe, (_all, name: string, caption?: string) => {
         // Obsidian embeds may carry a vault path (`Assets/Sources/x.png`) —
         // the proxy takes the bare filename only.
         const base = name.trim().split("/").pop() ?? name.trim();
         const alt = (caption ?? "").trim();
-        return `![${alt}](/api/attachment?file=${encodeURIComponent(base)})`;
+        const encoded = encodeURIComponent(base)
+          .replace(/\(/g, "%28")
+          .replace(/\)/g, "%29");
+        return `![${alt}](/api/attachment?file=${encoded})`;
       });
 
       return rewritten.replace(/\u0000(\d+)\u0000/g, (_m, i: string) =>

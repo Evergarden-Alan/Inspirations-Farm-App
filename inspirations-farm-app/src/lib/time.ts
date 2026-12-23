@@ -37,6 +37,22 @@ export function parseBeijingTime(raw: string): Date {
       s.slice(15, 17);
   }
 
+  // Validate real calendar date and time before constructing (reject 2026-02-30 etc.).
+  const match = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/);
+  if (!match) return new Date(0);
+  const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return new Date(0);
+  }
+  const calendarProbe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarProbe.getUTCFullYear() !== year ||
+    calendarProbe.getUTCMonth() !== month - 1 ||
+    calendarProbe.getUTCDate() !== day
+  ) {
+    return new Date(0);
+  }
+
   // Force Beijing timezone
   const date = new Date(s + "+08:00");
 

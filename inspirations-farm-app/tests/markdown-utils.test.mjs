@@ -268,11 +268,11 @@ test("transformWikilinkImages rewrites image embeds to proxied markdown images",
   const out = transformWikilinkImages(
     "看这张：![[Pasted image 20260913120000.png]] 以及 ![[(外部) 图.png]]"
   );
-  // ASCII parens survive encodeURIComponent unescaped (valid query syntax);
-  // CJK and spaces are percent-encoded.
+  // Parentheses are percent-encoded so filenames containing `)` cannot
+  // truncate the Markdown image destination.
   assert.equal(
     out,
-    "看这张：![](/api/attachment?file=Pasted%20image%2020260913120000.png) 以及 ![](/api/attachment?file=(%E5%A4%96%E9%83%A8)%20%E5%9B%BE.png)"
+    "看这张：![](/api/attachment?file=Pasted%20image%2020260913120000.png) 以及 ![](/api/attachment?file=%28%E5%A4%96%E9%83%A8%29%20%E5%9B%BE.png)"
   );
 });
 
