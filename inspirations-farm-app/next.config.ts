@@ -14,15 +14,16 @@ const nextConfig: NextConfig = {
     ],
   },
   async headers() {
+    const noStoreHeaders = [{ key: "Cache-Control", value: "private, no-store" }, ...securityHeaders];
     return [
-      {
-        source: "/((?!_next/static|_next/image|favicon.ico|icon.svg|manifest.webmanifest|offline.html).*)",
-        headers: [{ key: "Cache-Control", value: "private, no-store" }, ...securityHeaders],
-      },
-      {
-        source: "/:path*",
-        headers: securityHeaders,
-      },
+      { source: "/:path*", headers: securityHeaders },
+      { source: "/", headers: noStoreHeaders },
+      { source: "/login", headers: noStoreHeaders },
+      { source: "/inspirations", headers: noStoreHeaders },
+      { source: "/inspirations/:path*", headers: noStoreHeaders },
+      { source: "/jottings", headers: noStoreHeaders },
+      { source: "/jottings/:path*", headers: noStoreHeaders },
+      { source: "/api/:path*", headers: noStoreHeaders },
     ];
   },
 };

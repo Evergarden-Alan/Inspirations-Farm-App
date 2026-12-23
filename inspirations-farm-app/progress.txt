@@ -8,12 +8,13 @@ Done
 - S1 Task 6: existing API guards and private no-store responses
 - S1 Task 7: client cookie migration, shell cleanup and legacy PIN removal
 - S1 Task 8: static-only service worker and public offline page
+- S1 Task 9: Playwright auth, headers, rate limit and SW regression coverage
 
 Doing
-- S1 E2E auth and SW coverage (Task 9 next)
+- S1 verification records (Task 10 next)
 
 Next
-- S1 Tasks 9-10, then write and review phase-2-implementation-plan.md
+- S1 Task 10 verification record, then write and review phase-2-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence
