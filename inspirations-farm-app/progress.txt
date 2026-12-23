@@ -1,21 +1,14 @@
 Done
 - S0 security foundation baseline
 - S1 server sessions, login rate limiting, read-only GET and static-only service worker
-- S2 Task 1: write contract, validation, paths and structured YAML content
-- S2 Task 2: GraphQL snapshot, blob OID verification and atomic commit layer
-- S2 Task 3: idempotent operation engine with HEAD retry and pending verification
-- S2 Task 4: daily journal operation definitions
-- S2 Task 5: inspiration operation definitions and resilient list parsing
-- S2 Task 6: atomic attachImage operation
-- S2 Task 7: operations HTTP API and legacy mutation endpoint removal
-- S2 Task 8: client operations helper and UI migration
-- S2 Task 9: legacy Contents write layer removed
+- S2 unified GraphQL atomic writes, operationId receipts, resource boundaries and legacy write removal
+- S2 Task 10 test-vault integration, production-mode E2E and phase 2 verification records
 
 Doing
-- S2 test-vault integration and verification (Task 10 next)
+- Phase 2 review only
 
 Next
-- S2 Task 10 verification record, then write and review phase-3-implementation-plan.md
+- Write and review phase-3-implementation-plan.md (task IDs, logical day, focus migration and Markdown/client fixes)
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence

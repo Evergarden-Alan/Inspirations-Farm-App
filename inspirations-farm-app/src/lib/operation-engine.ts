@@ -7,6 +7,7 @@ import {
   createGraphQLTransport,
   findOperationCommit,
   getRepoIdentity,
+  parseOperationMessage,
   readSnapshot,
   type CommitFileAddition,
   type CommitFileDeletion,
@@ -159,6 +160,16 @@ export async function executeOperation(
       if (additional.length > 0) {
         paths = [...paths, ...additional];
         snapshot = await readSnapshot(transport, identity, { paths, directories });
+      }
+      const headOperation = parseOperationMessage(snapshot.headMessageBody);
+      if (headOperation && headOperation.operationId === request.operationId) {
+        if (headOperation.digest === digest) {
+          return duplicateResult(
+            { commitOid: snapshot.headOid, commitUrl: snapshot.headCommitUrl ?? "" },
+            request.operationId,
+          );
+        }
+        throw new OperationError(409, "OPERATION_ID_CONFLICT", "operationId already used with different content");
       }
       const primaryPath = definition.primaryPath?.(request, context) ?? null;
       if (request.baseRevision && primaryPath) {

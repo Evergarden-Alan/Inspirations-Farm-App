@@ -45,6 +45,8 @@ export default defineConfig({
         REPO_OWNER: process.env.TEST_REPO_OWNER!,
         REPO_NAME: process.env.TEST_REPO_NAME!,
         GITHUB_API_BASE_URL: "http://127.0.0.1:3102",
+        GITHUB_GRAPHQL_URL: "http://127.0.0.1:3102/graphql",
+        REPO_BRANCH: "main",
         APP_PIN: "1234",
         APP_ORIGIN: TEST_ORIGIN,
         AUTH_SECRET: TEST_AUTH_SECRET,

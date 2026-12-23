@@ -16,6 +16,8 @@ export interface SnapshotFile {
 
 export interface RepoSnapshot {
   headOid: string;
+  headMessageBody?: string | null;
+  headCommitUrl?: string | null;
   files: Map<string, SnapshotFile>;
   directories: Map<string, string[]>;
 }
@@ -121,7 +123,7 @@ export function createGraphQLTransport(env: NodeJS.ProcessEnv = process.env): Gr
       const errors = payload.errors ?? [];
       if (errors.length > 0) {
         const message = errors.map((item) => item.message ?? "GraphQL error").join("; ");
-        if (/expected.*oid|expectedHeadOid|not at expected|branch.*changed|head.*mismatch/i.test(message)) {
+        if (/expected branch to point to|expected.*oid|expectedHeadOid|not at expected|branch.*changed|head.*mismatch/i.test(message)) {
           throw new GitHeadConflictError(message);
         }
         if (/rate limit/i.test(message)) throw new GitTransportError(message, 429);
@@ -167,13 +169,13 @@ export async function readSnapshot(
   });
   const query = `query Snapshot(${declarations.join(", ")}) {
     repository(owner: $owner, name: $repo) {
-      ref(qualifiedName: $branch) { target { oid } }
+      ref(qualifiedName: $branch) { target { oid ... on Commit { messageBody url } } }
       ${fields.join("\n      ")}
     }
   }`;
   const data = await transport.query<{
     repository?: {
-      ref?: { target?: { oid?: string } } | null;
+      ref?: { target?: { oid?: string; messageBody?: string | null; url?: string | null } } | null;
       [key: string]: unknown;
     } | null;
   }>(query, variables);
@@ -203,7 +205,13 @@ export async function readSnapshot(
     );
   });
 
-  return { headOid, files, directories: directoryEntries };
+  return {
+    headOid,
+    headMessageBody: repository?.ref?.target?.messageBody ?? null,
+    headCommitUrl: repository?.ref?.target?.url ?? null,
+    files,
+    directories: directoryEntries,
+  };
 }
 
 export async function createCommit(
@@ -248,6 +256,19 @@ export async function createCommit(
   return { commitOid: commit.oid, commitUrl: commit.url ?? "" };
 }
 
+
+export function parseOperationMessage(messageBody: string | null | undefined): { operationId: string; digest: string | null } | null {
+  if (!messageBody) return null;
+  const lines = messageBody.split("\n").map((line) => line.trim());
+  const operationLine = lines.find((line) => line.startsWith("Inspirations-Farm-Operation:"));
+  if (!operationLine) return null;
+  const operationId = operationLine.slice("Inspirations-Farm-Operation:".length).trim();
+  if (!operationId) return null;
+  const digestLine = lines.find((line) => line.startsWith("Inspirations-Farm-Digest:"));
+  const digest = digestLine ? digestLine.slice("Inspirations-Farm-Digest:".length).trim() : null;
+  return { operationId, digest };
+}
+
 export async function findOperationCommit(
   transport: GraphQLTransport,
   identity: RepoIdentity,
@@ -280,14 +301,11 @@ export async function findOperationCommit(
     branch: qualifiedBranch(identity.branch),
   });
   const nodes = data.repository?.ref?.target?.history?.nodes ?? [];
-  const marker = `Inspirations-Farm-Operation: ${operationId}`;
   for (const node of nodes) {
     if (!node.oid || typeof node.messageBody !== "string") continue;
-    const lines = node.messageBody.split("\n").map((line) => line.trim());
-    if (!lines.includes(marker)) continue;
-    const digestLine = lines.find((line) => line.startsWith("Inspirations-Farm-Digest:"));
-    const digest = digestLine ? digestLine.slice("Inspirations-Farm-Digest:".length).trim() : null;
-    return { commitOid: node.oid, commitUrl: node.url ?? "", operationId, digest };
+    const parsed = parseOperationMessage(node.messageBody);
+    if (!parsed || parsed.operationId !== operationId) continue;
+    return { commitOid: node.oid, commitUrl: node.url ?? "", operationId, digest: parsed.digest };
   }
   return null;
 }

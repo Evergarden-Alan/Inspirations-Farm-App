@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   GitHeadConflictError,
+  createGraphQLTransport,
   createCommit,
   findOperationCommit,
   gitBlobOid,
@@ -132,4 +133,20 @@ test("findOperationCommit locates operationId and digest in recent commits", asy
   });
   const none = await findOperationCommit(transport, identity, "missing");
   assert.equal(none, null);
+});
+
+test("GraphQL transport maps real GitHub expected-branch error to GitHeadConflictError", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    errors: [{ message: 'Expected branch to point to "0444ffa872684161673dee1a4fabf0bbd5c2c8fa" but it did not.  Pull and try again.' }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+  try {
+    const transport = createGraphQLTransport({ GITHUB_PAT: "test-token" });
+    await assert.rejects(
+      () => transport.query("mutation { x }", {}),
+      (error) => error instanceof GitHeadConflictError,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
