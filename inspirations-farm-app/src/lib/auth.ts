@@ -23,6 +23,10 @@ function verifyToken(token: string | undefined): SessionPayload | null {
   }
 }
 
+export function isValidSessionToken(token: string | undefined): boolean {
+  return verifyToken(token) !== null;
+}
+
 export async function requirePageAuth(returnTo: string): Promise<void> {
   const cookieStore = await cookies();
   if (verifyToken(cookieStore.get(SESSION_COOKIE_NAME)?.value)) return;
