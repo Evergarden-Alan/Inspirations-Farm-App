@@ -42,17 +42,16 @@ export function getLogicalBeijingDateString(now: Date = new Date()): string {
   return formatBeijingDate(new Date(now.getTime() - DAY_START_OFFSET_MS));
 }
 
-/** Returns current Beijing datetime as YYYY-MM-DD HH:mm:ss */
-export function getBeijingDateTimeString(): string {
-  const now = new Date();
+/** Returns Beijing datetime as YYYY-MM-DD HH:mm:ss (accepts injected Date) */
+export function getBeijingDateTimeString(now: Date = new Date()): string {
   const date = dateFormatter.format(now);
   const time = timeFormatter.format(now);
   return `${date} ${time}`;
 }
 
 /** Returns Beijing timestamp for filenames: YYYY-MM-DD-HHmmss */
-export function getBeijingTimestamp(): string {
-  const dt = getBeijingDateTimeString();
+export function getBeijingTimestamp(now: Date = new Date()): string {
+  const dt = getBeijingDateTimeString(now);
   return dt.replace(" ", "-").replace(/:/g, "");
 }
 
