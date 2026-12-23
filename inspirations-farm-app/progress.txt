@@ -1,11 +1,12 @@
 Done
-- Phase 0: isolated GraphQL capability, fixtures, dependency baseline and browser regression
+- S0 security foundation baseline
+- S1 Task 1: signed session, PIN and returnTo core
 
 Doing
-- Phase 0 review only
+- S1 auth and cache implementation (Task 2 next)
 
 Next
-- Write and review phase-1-implementation-plan.md
+- S1 Tasks 2-10, then write and review phase-2-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence
