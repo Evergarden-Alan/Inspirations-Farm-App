@@ -1,0 +1,11 @@
+Done
+- Phase 0: isolated GraphQL capability, fixtures, dependency baseline and browser regression
+
+Doing
+- Phase 0 review only
+
+Next
+- Write and review phase-1-implementation-plan.md
+
+Bugs
+- All production findings remain open until their owning phase supplies passing evidence
