@@ -1,10 +1,18 @@
 import { getBeijingDateTimeString, getBeijingTimestamp } from "./beijing-time";
+import {
+  EXT_BY_TYPE,
+  MAX_FILE_BYTES,
+  generateAttachmentFilename,
+  getAttachmentsDir,
+  sniffImageType,
+} from "./attachments";
 import { deleteTaskSubtreeAtLine } from "./cascade";
 import { applyFocusSessionDurations, FocusSessionApplyError } from "./focus-session";
 import { gitBlobOid, type RepoSnapshot } from "./github-graphql";
 import {
   appendInspirationPatchLine,
   extractTitle,
+  insertImageAfterDailyNote,
   insertIntoDailyNotesSection,
   insertIntoDailySection,
   locateTask,
@@ -20,6 +28,8 @@ import {
   MAX_PATCH_LENGTH,
   MAX_SYNC_IDEAS,
   OperationError,
+  assertBase64ImageSize,
+  attachmentPath,
   buildDailyTemplate,
   buildInspirationMarkdown,
   buildWikiLink,
@@ -427,6 +437,73 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
         additions,
         deletions: [],
         result: { synced, skipped, missing, errors: [] },
+      };
+    },
+  },
+  attachImage: {
+    paths: (request) => [dailyPath(requireDate(request.targetDate)), templatePath()],
+    directories: (request) => {
+      requireDate(request.targetDate);
+      return [getAttachmentsDir()];
+    },
+    primaryPath: (request) => dailyPath(requireDate(request.targetDate)),
+    plan: (snapshot, request, context) => {
+      const date = requireDate(request.targetDate);
+      const payload = payloadObject(request);
+      if (typeof payload.time !== "string" || !/^\d{2}:\d{2}$/.test(payload.time)) {
+        throw new OperationError(400, "INVALID_ANCHOR", "Invalid note time");
+      }
+      if (typeof payload.text !== "string" || payload.text.length === 0 || payload.text.length > 2000) {
+        throw new OperationError(400, "INVALID_ANCHOR", "Invalid note text");
+      }
+      if (typeof payload.occurrence !== "number" || !Number.isInteger(payload.occurrence) || payload.occurrence < 0) {
+        throw new OperationError(400, "INVALID_ANCHOR", "Invalid occurrence");
+      }
+      const base64 = assertBase64ImageSize(payload.imageBase64);
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES) {
+        throw new OperationError(413, "IMAGE_TOO_LARGE", "Image is too large");
+      }
+      const sniffed = sniffImageType(new Uint8Array(bytes));
+      if (!sniffed) throw new OperationError(415, "UNSUPPORTED_IMAGE", "Unsupported image format");
+      const ext = EXT_BY_TYPE[sniffed];
+      const dir = getAttachmentsDir();
+      const existingNames = new Set(snapshot.directories.get(dir) ?? []);
+      let filename: string | null = null;
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const suffix = attempt === 0 ? "" : `-${attempt + 1}`;
+        const candidate = generateAttachmentFilename(ext, context.now, suffix);
+        if (!existingNames.has(candidate)) {
+          filename = candidate;
+          break;
+        }
+      }
+      if (!filename) throw new OperationError(409, "FILENAME_CONFLICT", "Attachment filename conflict");
+      const daily = readDaily(snapshot, date);
+      requireRevisionForExisting(daily.file ?? undefined, request);
+      const updated = insertImageAfterDailyNote(
+        daily.content,
+        { time: payload.time, text: payload.text, occurrence: payload.occurrence },
+        filename,
+      );
+      if (updated === null) throw new OperationError(404, "ANCHOR_NOT_FOUND", "Note anchor not found");
+      const imagePath = attachmentPath(filename, dir);
+      const imageBytesBase64 = bytes.toString("base64");
+      return {
+        summary: `Attach image ${filename} to ${date}`,
+        additions: [
+          textAddition(daily.path, updated),
+          { path: imagePath, contentsBase64: imageBytesBase64 },
+        ],
+        deletions: [],
+        result: {
+          path: daily.path,
+          content: updated,
+          sha: gitBlobOid(updated),
+          filename,
+          imagePath,
+          date,
+        },
       };
     },
   },
