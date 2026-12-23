@@ -1,21 +1,18 @@
-import { CalendarDays, Sprout } from "lucide-react";
+import { Sprout } from "lucide-react";
 
 import { CaptureFab } from "@/components/app-shell/capture-fab";
 import { ThemeToggle } from "@/components/app-shell/theme-toggle";
 import { ToastContainer } from "@/components/app-shell/toast";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { AppNav } from "./app-nav";
+import { LogicalDayNotice, LogicalDayProvider } from "./logical-day-provider";
+import { WorkspaceDateChip } from "./workspace-date-chip";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const today = getLogicalBeijingDateString();
-  const formattedDate = new Intl.DateTimeFormat("zh-CN", {
-    month: "long",
-    day: "numeric",
-    weekday: "long",
-    timeZone: "Asia/Shanghai",
-  }).format(new Date(`${today}T12:00:00+08:00`));
 
   return (
+    <LogicalDayProvider initialDate={today}>
     <div className="farm-app min-h-screen font-sans antialiased">
       <header className="farm-header sticky top-0 z-20">
         <div className="mx-auto flex min-h-[68px] max-w-[1280px] items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
@@ -32,17 +29,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
-            <div className="farm-date-chip">
-              <CalendarDays className="size-4 text-[var(--farm-green)]" strokeWidth={1.8} />
-              <div className="farm-date-copy text-right leading-tight">
-                <span className="block text-xs font-medium text-[var(--farm-ink)] sm:text-sm">
-                  {formattedDate}
-                </span>
-                <span className="hidden font-mono text-[10px] tracking-wider text-[var(--farm-muted)] sm:block">
-                  {today}
-                </span>
-              </div>
-            </div>
+            <WorkspaceDateChip />
             <ThemeToggle />
             <form action="/api/auth/logout" method="post">
               <button
@@ -59,6 +46,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <AppNav variant="desktop" />
 
       <main className="mx-auto w-full max-w-3xl px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 lg:max-w-[960px] lg:pb-20 lg:pt-7 lg:px-8">
+        <LogicalDayNotice />
         {children}
       </main>
 
@@ -66,5 +54,6 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <ToastContainer />
       <AppNav variant="mobile" />
     </div>
+    </LogicalDayProvider>
   );
 }

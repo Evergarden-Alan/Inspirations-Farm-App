@@ -11,7 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getSurvivalLabel, getSurvivalColor } from "@/lib/time";
 import { apiFetch, apiOperation, AuthError } from "@/lib/api";
 import { toast } from "@/components/app-shell/toast";
-import { getLogicalBeijingDateString } from "@/lib/beijing-time";
+import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { VirtualizedList } from "@/components/virtualized-list";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
@@ -73,6 +73,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const [newTags, setNewTags] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const router = useRouter();
+  const { viewDate } = useLogicalDay();
 
   // ── Fetch list ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -273,7 +274,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setPushingId(item.id);
     setError(null);
     try {
-      const date = getLogicalBeijingDateString();
+      const date = viewDate;
       const dailyRes = await apiFetch(`/api/daily?date=${date}`);
       const dailyData = await dailyRes.json();
       const baseRevision = dailyData.exists ? dailyData.sha : null;

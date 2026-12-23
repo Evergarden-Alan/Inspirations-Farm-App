@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
 import { apiFetch, apiOperation, getOperationStatus, AuthError } from "@/lib/api";
-import { getLogicalBeijingDateString } from "@/lib/beijing-time";
+import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
 import {
   createTaskLocator,
   insertSubtaskLine,
@@ -131,7 +131,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const recoveryCheckedRef = useRef(false);
-  const date = getLogicalBeijingDateString();
+  const { viewDate: date } = useLogicalDay();
+  const loadedDateRef = useRef(date);
   const busy = acting || pendingOperationId !== null;
 
   // ── Check for active timer on mount ─────────────────
@@ -313,8 +314,17 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
       window.removeEventListener("daily:updated", handleDailyUpdate);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [date, fetchJournal, initialDaily]);
+
+  useEffect(() => {
+    if (loadedDateRef.current === date) return;
+    loadedDateRef.current = date;
+    setLoading(true);
+    setError(null);
+    setFocusSession(null);
+    setFocusTimerOpen(false);
+    void fetchJournal();
+  }, [date, fetchJournal]);
 
   // ── Create journal ──────────────────────────────────
   async function handleCreate() {

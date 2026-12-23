@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, apiOperation, AuthError } from "@/lib/api";
-import { getLogicalBeijingDateString } from "@/lib/beijing-time";
+import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
 import { parseDailyNotes, type DailyNote } from "@/lib/markdown-utils";
 import { compressImage } from "@/lib/image-compress";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
@@ -56,7 +56,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
-  const date = getLogicalBeijingDateString();
+  const { viewDate: date } = useLogicalDay();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<{ time: string; text: string; occurrence: number } | null>(null);
@@ -95,8 +95,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
       window.removeEventListener("daily:updated", handleDailyUpdate);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [date, fetchNotes]);
 
   // ── Add note ────────────────────────────────────────
   async function handleAddNote() {
