@@ -117,8 +117,10 @@ export function pinMatches(provided: unknown, expected: string | undefined): boo
   return timingSafeEqual(left, right);
 }
 
+const MAX_RETURN_TO_LENGTH = 256;
+
 export function sanitizeReturnTo(value: unknown): string {
-  if (typeof value !== "string" || value.length === 0 || value.length > 512) return "/";
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_RETURN_TO_LENGTH) return "/";
   if (!value.startsWith("/") || value.startsWith("//")) return "/";
   if (/[\u0000-\u001f\u007f\\]/.test(value)) return "/";
   let decoded = value;
@@ -149,4 +151,22 @@ export function isSameOrigin(origin: string | null, expectedOrigin: string): boo
   } catch {
     return false;
   }
+}
+
+export function encodeRedirectPath(value: string): string {
+  const parsed = new URL(value, "https://app.invalid");
+  if (parsed.origin !== "https://app.invalid") return "/";
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
+export function resolveClientIp(
+  headers: { realIp?: string | null; forwardedFor?: string | null },
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const trustProxy = env.VERCEL === "1" || env.TRUST_PROXY_IP_HEADERS === "1";
+  if (!trustProxy) return "unknown";
+  const realIp = headers.realIp?.trim();
+  if (realIp) return realIp;
+  const forwarded = headers.forwardedFor?.split(",")[0]?.trim();
+  return forwarded || "unknown";
 }

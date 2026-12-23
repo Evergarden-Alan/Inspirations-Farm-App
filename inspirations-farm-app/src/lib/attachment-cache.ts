@@ -11,15 +11,13 @@ export function getCachedObjectUrl(url: string): string | null {
 }
 
 export function cacheObjectUrl(url: string, objectUrl: string): void {
-  const previous = objectUrlCache.get(url);
-  if (previous && previous !== objectUrl) URL.revokeObjectURL(previous);
+  // Do not revoke replaced/evicted URLs: mounted <img> elements may still use
+  // them (same behavior as the pre-extraction cache).
   objectUrlCache.set(url, objectUrl);
   while (objectUrlCache.size > CACHE_LIMIT) {
     const oldest = objectUrlCache.keys().next().value;
     if (oldest === undefined) break;
-    const stale = objectUrlCache.get(oldest);
     objectUrlCache.delete(oldest);
-    if (stale) URL.revokeObjectURL(stale);
   }
 }
 

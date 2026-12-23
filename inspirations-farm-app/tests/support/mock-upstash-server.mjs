@@ -20,6 +20,44 @@ function handleCommand(command) {
   }
   const name = command[0].toUpperCase();
   const key = String(command[1]);
+  if (name === "EVAL") {
+    const script = String(command[1]);
+    const numKeys = Number(command[2]);
+    const keys = command.slice(3, 3 + numKeys).map(String);
+    const args = command.slice(3 + numKeys).map(Number);
+    if (script.includes("inspirations-farm-reserve")) {
+      const ipEntry = currentEntry(keys[0]);
+      const globalEntry = currentEntry(keys[1]);
+      const ipCount = ipEntry ? Number(ipEntry.value) : 0;
+      const globalCount = globalEntry ? Number(globalEntry.value) : 0;
+      const [windowMs, ipLimit, globalLimit] = args;
+      if (ipCount >= ipLimit || globalCount >= globalLimit) {
+        const ipTtl = ipEntry?.expiresAt != null ? Math.max(0, ipEntry.expiresAt - Date.now()) : 0;
+        const globalTtl = globalEntry?.expiresAt != null ? Math.max(0, globalEntry.expiresAt - Date.now()) : 0;
+        return { result: [0, Math.max(ipTtl, globalTtl)] };
+      }
+      const nextIp = ipEntry ?? { value: 0, expiresAt: null };
+      nextIp.value += 1;
+      if (nextIp.value === 1) nextIp.expiresAt = Date.now() + windowMs;
+      store.set(keys[0], nextIp);
+      const nextGlobal = globalEntry ?? { value: 0, expiresAt: null };
+      nextGlobal.value += 1;
+      if (nextGlobal.value === 1) nextGlobal.expiresAt = Date.now() + windowMs;
+      store.set(keys[1], nextGlobal);
+      return { result: [1, 0] };
+    }
+    if (script.includes("inspirations-farm-release")) {
+      for (const releaseKey of keys) {
+        const entry = currentEntry(releaseKey);
+        if (entry && entry.value > 0) {
+          entry.value -= 1;
+          store.set(releaseKey, entry);
+        }
+      }
+      return { result: 1 };
+    }
+    return { error: "unsupported script" };
+  }
   if (name === "GET") {
     const entry = currentEntry(key);
     return { result: entry ? String(entry.value) : null };

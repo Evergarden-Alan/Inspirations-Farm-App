@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
-test("service worker removes legacy private caches and offline navigation shows only public page", async ({ page, context }) => {
-  await page.goto("/login");
+test("production service worker auto-registers, removes legacy caches and serves only public offline page", async ({ page, context }) => {
+  await page.goto("/offline.html");
   await page.evaluate(async () => {
     localStorage.setItem("app_pin", "1234");
     const legacy = await caches.open("inspirations-farm-v3");
@@ -10,14 +10,10 @@ test("service worker removes legacy private caches and offline navigation shows 
     await legacy.put("/inspirations", new Response("PRIVATE_RSC", { headers: { "Content-Type": "text/x-component" } }));
   });
 
-  await page.evaluate(async () => {
-    await navigator.serviceWorker.register("/sw.js");
-    await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>((resolve) => {
-        navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true });
-      });
-    }
+  await page.goto("/login");
+  await page.waitForFunction(async () => {
+    const registration = await navigator.serviceWorker.getRegistration();
+    return Boolean(registration?.active && navigator.serviceWorker.controller);
   });
 
   const state = await page.evaluate(async () => {
@@ -40,7 +36,6 @@ test("service worker removes legacy private caches and offline navigation shows 
     ),
   ).toBe(true);
 
-  await page.reload();
   expect(await page.evaluate(() => localStorage.getItem("app_pin"))).toBeNull();
   await context.setOffline(true);
   await page.goto("/inspirations");

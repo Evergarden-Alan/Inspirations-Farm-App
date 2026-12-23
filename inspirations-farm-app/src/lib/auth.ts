@@ -9,6 +9,7 @@ import {
   isSameOrigin,
   pinMatches,
   readAuthConfig,
+  resolveClientIp,
   sanitizeReturnTo,
   verifySessionToken,
   type SessionPayload,
@@ -87,8 +88,8 @@ export function clearSessionCookie(response: NextResponse): void {
 }
 
 export function getClientIp(request: NextRequest): string {
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp;
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || "unknown";
+  return resolveClientIp({
+    realIp: request.headers.get("x-real-ip"),
+    forwardedFor: request.headers.get("x-forwarded-for"),
+  });
 }

@@ -1,10 +1,12 @@
 import { test, expect } from "@playwright/test";
 
 const ORIGIN = "http://localhost:3100";
-const UPSTASH = "http://localhost:3101";
+const UPSTASH = "http://127.0.0.1:3101";
+const GITHUB_PROXY = "http://127.0.0.1:3102";
 
 test.beforeEach(async ({ request }) => {
   await request.post(`${UPSTASH}/__reset`);
+  await request.post(`${GITHUB_PROXY}/__reset`);
 });
 
 test("unauthenticated workspace and APIs expose no private data", async ({ page, request }) => {
@@ -31,6 +33,9 @@ test("unauthenticated workspace and APIs expose no private data", async ({ page,
   const rscResponse = await request.get("/", { headers: { RSC: "1" }, maxRedirects: 0 });
   expect([307, 303]).toContain(rscResponse.status());
   expect(await rscResponse.text()).not.toContain("Render fixture");
+
+  const githubStats = await request.get(`${GITHUB_PROXY}/__stats`);
+  expect(await githubStats.json()).toEqual({ count: 0 });
 });
 
 test("unlock sets cookie attributes and logout clears the session", async ({ request, page }) => {
@@ -49,6 +54,8 @@ test("unlock sets cookie attributes and logout clears the session", async ({ req
 
   const authorized = await request.get("/api/daily?date=2026-01-01");
   expect(authorized.status()).toBe(200);
+  const githubStats = await request.get(`${GITHUB_PROXY}/__stats`);
+  expect((await githubStats.json()).count).toBeGreaterThan(0);
 
   const logout = await request.post("/api/auth/logout", {
     headers: { Origin: ORIGIN },

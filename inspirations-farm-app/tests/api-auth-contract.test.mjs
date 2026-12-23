@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
+const BODY_OR_GITHUB_ACCESS = /request\.(?:json|formData)\(|readLimitedBody\(|listInspirationsWithContent\(|getDailyJournal\(|createInspiration\(|deleteFile\(|updateFileStatus\(|archiveInspiration\(|appendInspirationPatch\(|syncIdeasState\(|createBinaryFile\(|getRawFile\(/;
+
 for (const route of [
   ["../src/app/api/daily/route.ts", ["GET", "POST", "PUT", "PATCH", "DELETE"]],
   ["../src/app/api/github/route.ts", ["GET", "POST", "PUT", "PATCH", "DELETE"]],
@@ -20,6 +22,11 @@ for (const route of [
       const body = source.slice(start, nextExport === -1 ? undefined : nextExport);
       const guardIndex = body.indexOf("guardApi(");
       assert.ok(guardIndex >= 0, `${method} missing guardApi`);
+      const busyAccess = BODY_OR_GITHUB_ACCESS.exec(body);
+      assert.ok(
+        busyAccess === null || guardIndex < busyAccess.index,
+        `${method} body/GitHub access appears before guardApi`,
+      );
       if (method !== "GET") assert.match(body, /guardApi\(request,\s*\{\s*mutation:\s*true\s*\}\)/);
     }
   });

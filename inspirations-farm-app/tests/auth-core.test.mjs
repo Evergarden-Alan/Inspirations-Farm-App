@@ -7,10 +7,12 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_TTL_SECONDS,
   createSessionToken,
+  encodeRedirectPath,
   isSameOrigin,
   isValidPinFormat,
   pinMatches,
   readAuthConfig,
+  resolveClientIp,
   sanitizeReturnTo,
   verifySessionToken,
 } from "../src/lib/auth-core.ts";
@@ -83,4 +85,30 @@ test("same-origin check compares normalized origins", () => {
   assert.equal(isSameOrigin("http://localhost:3100.evil.example", "http://localhost:3100"), false);
   assert.equal(isSameOrigin(null, "http://localhost:3100"), false);
   assert.equal(isSameOrigin("not a url", "http://localhost:3100"), false);
+});
+
+test("client IP trust requires explicit proxy configuration", () => {
+  const headers = { realIp: "203.0.113.5", forwardedFor: "203.0.113.6" };
+  assert.equal(resolveClientIp(headers, {}), "unknown");
+  assert.equal(resolveClientIp(headers, { VERCEL: "1" }), "203.0.113.5");
+  assert.equal(
+    resolveClientIp({ forwardedFor: "203.0.113.6, 10.0.0.1" }, { TRUST_PROXY_IP_HEADERS: "1" }),
+    "203.0.113.6",
+  );
+  assert.equal(resolveClientIp({ forwardedFor: "  " }, { TRUST_PROXY_IP_HEADERS: "1" }), "unknown");
+});
+
+test("returnTo length is bounded consistently with the unlock body", () => {
+  const allowed = "/" + "a".repeat(255);
+  assert.equal(sanitizeReturnTo(allowed), allowed);
+  assert.equal(sanitizeReturnTo("/" + "a".repeat(256)), "/");
+});
+
+test("redirect targets percent-encode non-ASCII paths", () => {
+  assert.equal(encodeRedirectPath("/中文"), "/%E4%B8%AD%E6%96%87");
+  assert.equal(encodeRedirectPath("/inspirations?tab=open"), "/inspirations?tab=open");
+  assert.equal(
+    encodeRedirectPath("/中文?q=值#段"),
+    "/%E4%B8%AD%E6%96%87?q=%E5%80%BC#%E6%AE%B5",
+  );
 });
