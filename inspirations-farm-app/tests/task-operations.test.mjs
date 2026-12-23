@@ -7,6 +7,7 @@ import { createTaskLocator, parseFrontmatter, parseTasks } from "../src/lib/mark
 
 const isoId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const id1 = "11111111-1111-4111-8111-111111111111";
+const id2 = "22222222-2222-4222-8222-222222222222";
 const daily = "# 当日日程\n\n- [ ] 旧任务 #p1\n\n---\n# 本日总结\n\n## 今日杂记\n";
 const snap = (text = daily, extraFiles = []) => ({
   headOid: "a".repeat(40),
@@ -138,4 +139,35 @@ test("setTaskDone expandPaths includes linked inspiration files", () => {
     { now: new Date() },
   );
   assert.deepEqual(paths, ["Inspirations/2026-07-01-111111.md"]);
+});
+
+test("task writes reject reserved markers, malformed IDs and repeated IDs", () => {
+  assert.throws(
+    () => plan("addTask", snap(), base("addTask", { text: "任务 ^if-11111111-1111-4111-8111-111111111111" })),
+    (e) => e instanceof OperationError && e.status === 400 && e.code === "INVALID_TASK_TEXT",
+  );
+  const malformed = "# 当日日程\n- [ ] A ^if-not-a-uuid\n";
+  assert.throws(
+    () => plan("addTask", snap(malformed), base("addTask", { text: "B" }, { baseRevision: gitBlobOid(malformed) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "INVALID_TASK_ID",
+  );
+  const repeated = `# 当日日程\n- [ ] A ^if-${id1} ^if-${id2}\n`;
+  assert.throws(
+    () => plan("addTask", snap(repeated), base("addTask", { text: "B" }, { baseRevision: gitBlobOid(repeated) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "INVALID_TASK_ID",
+  );
+});
+
+test("saveFocusSession rejects an id-less locator after the first duplicate sibling disappears", () => {
+  const content = "# 当日日程\n- [ ] 父\n  - [ ] 相同\n  - [ ] 相同\n";
+  const tasks = parseTasks(content);
+  const locator = createTaskLocator(tasks[1], tasks);
+  const deletedFirst = "# 当日日程\n- [ ] 父\n  - [ ] 相同\n";
+  assert.throws(
+    () => plan("saveFocusSession", snap(deletedFirst), base("saveFocusSession", {
+      sessionId: "s1",
+      sessions: [{ task: locator, baseDurationSeconds: 0, additionalSeconds: 60 }],
+    }, { baseRevision: gitBlobOid(deletedFirst) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "TASK_NOT_FOUND",
+  );
 });

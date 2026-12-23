@@ -35,6 +35,7 @@ export function LogicalDayProvider({
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const syncTimer = setTimeout(refresh, 0);
     const schedule = () => {
       const now = new Date();
       const delay = Math.max(1000, getNextLogicalDayBoundary(now).getTime() - now.getTime() + 50);
@@ -49,6 +50,7 @@ export function LogicalDayProvider({
     window.addEventListener("focus", refresh);
     return () => {
       if (timer) clearTimeout(timer);
+      if (syncTimer) clearTimeout(syncTimer);
       window.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);

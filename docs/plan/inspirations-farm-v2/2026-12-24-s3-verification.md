@@ -1,20 +1,20 @@
 # 2026-12-24｜Phase 3（S3 任务持久身份、逻辑日与客户端状态）验证记录
 
-- 日期、工作包、验收编号、代码版本与工作区差异：2026-12-24；S3（Tasks 1–12 + Pre-flight Rollover 协调复核）；V05–V07；分支 `fix/security-data-s3`，执行起点 `2ae9236`，功能代码至 `347799e`，Task 12 补充 E2E、测试仓库任务冒烟与证据。
+- 日期、工作包、验收编号、代码版本与工作区差异：2026-12-24；S3（Tasks 1–12 + Pre-flight Rollover 协调复核 + 独立审查修复）；V05–V07；分支 `fix/security-data-s3`，执行起点 `2ae9236`，功能代码至 `347799e`，Task 12 补充 E2E、测试仓库任务冒烟与证据，随后完成独立审查修复并复验。
 - 环境、样例版本、设备与浏览器：Linux；Node `v26.15.1`；npm `12.2.3`；Next.js `16.5.0`；Chromium `159.0.8154.6`（Playwright chromium v1255）；E2E 生产构建 `next build && next start`；隔离测试 vault `inspirations-farm-test-vault`；mock Upstash `3101`；GitHub 录制代理 `3102`；无真实 vault 读写；未改生产 Hermes 任务。
 - 实际命令或手动步骤、预期、实际、passed / failed / not-run：
 
 | 检查 | 命令/动作 | 预期 | 实际 | 结果 |
 |---|---|---|---|---|
-| Rollover ID 复核 | Python unittest + preflight create/merge + 负样本 + fixture tests | 隔离脚本样本保留 ID，旧规则样本失败 | Python 16/16；candidate create/merge 通过；hermes-create/merge exit 1；fixture 6/6；哈希一致 | passed（生产 07:30 实际运行 not-run） |
-| 单元与契约测试 | `npm --prefix inspirations-farm-app test` | 全部通过 | 184 tests，184 pass / 0 fail | passed |
+| Rollover ID 复核 | Python unittest + preflight create/merge + 负样本 + fixture tests | 隔离脚本样本保留 ID，旧规则样本失败 | Python 19/19（新增取消否定/隐私最小化/缩进用例）；candidate create/merge 通过；hermes-create/merge exit 1；fixture 6/6；candidate 哈希一致；原部署脚本哈希 `ae03fe87…`，审查后仓库源码 `806123ff…`（未部署） | passed（生产 07:30 实际运行 not-run） |
+| 单元与契约测试 | `npm --prefix inspirations-farm-app test` | 全部通过 | 194 tests，194 pass / 0 fail | passed |
 | TypeScript | `npm --prefix inspirations-farm-app run typecheck` | 退出 0 | 退出 0 | passed |
 | ESLint | `npm --prefix inspirations-farm-app run lint` | 退出 0 | 退出 0 | passed |
 | 生产构建 | `npm --prefix inspirations-farm-app run build` | 成功 | 成功 | passed |
-| 隔离 GraphQL 冒烟 | `npm --prefix inspirations-farm-app run test:github` | 提交回读成功 | `ok: true`；commit `73562c70b28bf788257d0c4da69ab60b6807171a` | passed |
-| 隔离 operations 集成 | `npm --prefix inspirations-farm-app run test:operations` | 提交/多文件/冲突成功 | commit `db792afaaf0634b62ff7aab1d2fe84a59f687869`；多文件 `cac36e8ed635485b34001a9bc2d410eaf921d546`；`conflictMapped: true` | passed |
-| 隔离任务操作集成 | `npm --prefix inspirations-farm-app run test:task-operations` | addTask/subtask/setTaskDone/duplicate 成功 | parent `3a56c5c9-3359-405e-b2bf-d2480b69655e`；child `0f9661e5-5f5a-403e-8b46-cb0aa949f5f5`；duplicate `61f304039e6d8645a253364de969fd7ae36f7460`；final `65959f8938db03ed3189abc5301ded4126775f58` | passed |
-| 生产模式 E2E | `npm --prefix inspirations-farm-app run test:e2e` | 全部通过 | 10 passed（auth 4、logical-day 1、operations 2、render 1、sw-cache 1、tasks 1） | passed |
+| 隔离 GraphQL 冒烟 | `npm --prefix inspirations-farm-app run test:github` | 提交回读成功 | `ok: true`；commit `a3a103d836af7495a95459e6a2dd82d2c435bf5d` | passed |
+| 隔离 operations 集成 | `npm --prefix inspirations-farm-app run test:operations` | 提交/多文件/冲突成功 | commit `78d349cb10de6967b43bb3b111a2603471121278`；多文件 `bc48a48ff06883a4f45ebcf35a58c32a970256c8`；`conflictMapped: true` | passed |
+| 隔离任务操作集成 | `npm --prefix inspirations-farm-app run test:task-operations` | addTask/subtask/setTaskDone/duplicate 成功 | parent `02f0cffe-4cca-4354-adbc-7a9d9c8a780d`；child `667c547c-2836-411c-98fa-ca2365c82f29`；duplicate `826d515ca53664a2fe3f877a9412120497599b83`；final `87b950f8a2274f89646da49ba8494f4e2cfe38f7` | passed |
+| 生产模式 E2E | `npm --prefix inspirations-farm-app run test:e2e` | 全部通过 | 10 passed（auth 4、logical-day 1、operations 2、render 1、sw-cache 1、tasks 1；logical-day 含点击前写入断言，tasks 含子任务/删除/fence 断言） | passed |
 
 ## V05 逻辑日、任务身份与专注
 
@@ -57,7 +57,8 @@
 ## 未运行项与剩余风险
 
 - not-run：外部 Hermes 生产 07:30 实际调度/推送/飞书投递；真实多浏览器标签交互；真实设备/受信离线 V12；真实 Vercel 部署/WAF/Upstash/生产 Node 复核；S4 规模/文档/CI；完整 CSP。
-- 本次验证仅解除外部 rollover 样本兼容性阻断，不代表生产发布批准；Phase 3 代码已完成但尚未合并 main，等待用户决定合并方式及 S4。
+- 独立审查修复：Critical locator 重绑定与重要项（保留 marker、章节边界、fence 插入、viewDate/异步竞态、jottings 日期切换、provider 挂载刷新、focus owner/清空广播、持久归档列表、Hermes 取消/最小化/缩进、E2E 覆盖）均完成 RED→GREEN 复验；Minor 两项延后（candidate 夹具 EOF 空行、CaptureFab 无 sourceId 刷新事件）。
+- 仓库 `ops/hermes/farm_rollover.py` 已加固但生产 Debian 已部署脚本未修改，需成功复验后另行授权部署；本次验证仍不代表生产发布批准；Phase 3 代码已完成但尚未合并 main。
 - 回退：保留任务 ID、草稿、未保存专注与 pending 清单；不删除 vault 历史；不改写任务 ID；不恢复旧 Contents 写入路径。
 
 ## 证据位置

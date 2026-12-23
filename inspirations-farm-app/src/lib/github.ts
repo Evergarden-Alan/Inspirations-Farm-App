@@ -184,7 +184,9 @@ export function parseInspirationFile(
 
 /** List inspirations with full content and parsed metadata. Bad files are
  *  returned with parseError instead of failing the whole batch. */
-export async function listInspirationsWithContent(): Promise<InspirationItem[]> {
+export async function listInspirationsWithContent(
+  options: { includeCompleted?: boolean } = {},
+): Promise<InspirationItem[]> {
   const files = await listInspirations();
 
   const items = (
@@ -197,7 +199,7 @@ export async function listInspirationsWithContent(): Promise<InspirationItem[]> 
         }
       })
     )
-  ).filter((item) => item.status !== "completed");
+  ).filter((item) => options.includeCompleted || item.status !== "completed");
 
   items.sort(
     (a, b) => parseBeijingTime(b.createdAt).getTime() - parseBeijingTime(a.createdAt).getTime()

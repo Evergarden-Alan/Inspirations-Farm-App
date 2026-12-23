@@ -23,7 +23,7 @@ new 只用于没有对应原任务的新计划，text 必须是证据行中连�
 不能确定的冲突返回 {"conflict":true}。没有明确计划时返回 {"carry":[],"new":[]}。'''
 ID = re.compile(r'(?<!\S)\^if-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$', re.I)
 BOX = re.compile(r'^([ \t]*)[-*+]\s+\[[ xX>]\]\s+(.+?)\s*$')
-CANCEL = re.compile('不再|不要|取消|无需|不必|不继续|不顺延|不用|不做')
+CANCEL = re.compile('不再|不要|取消|无需|不必|不用|不做|不想|不打算|不需要|不继续|不顺延|别继续|别顺延|别做')
 CONTINUE = re.compile('继续|顺延|延至|移至|转到|挪到|接着')
 EMPTY = '''---
 tags:
@@ -130,10 +130,11 @@ class Task:
 
 def inputs(day, prev):
     _, rows, _ = check_document(prev, day-dt.timedelta(days=1))
-    tasks, evidence = {}, {}
+    tasks, sections = {}, {}
     stack = []
     section = ''
-    dates = ('明天', '明日', '次日', str(day), f'{day.month}月{day.day}日')
+    dates_rel = ('明天', '明日', '次日')
+    dates_abs = (str(day), f'{day.month}月{day.day}日')
     for n, line in rows:
         s = line.strip()
         if s.startswith('# '):
@@ -144,14 +145,38 @@ def inputs(day, prev):
         m = BOX.match(line)
         if m and section in ('# 当日日程', '# 近期计划'):
             depth = len(m[1].replace('\t', '  ')) // 2
-            require(depth <= len(stack), '任务缩进无法核对')
-            stack = stack[:depth]
-            tasks[n] = Task(m[2], stack[-1] if stack else None)
-            stack.append(n)
-        if section == '# 近期计划' or any(x in s for x in dates):
+            # A task-like line indented four spaces at section root is an
+            # indented code sample, not a task. Valid four-space children are
+            # accepted when a parent task is active on the stack.
+            if depth >= 2 and not stack:
+                continue
+            while stack and stack[-1][1] >= depth:
+                stack.pop()
+            parent = stack[-1][0] if stack else None
+            tasks[n] = Task(m[2], parent)
+            stack.append((n, depth))
+        sections[n] = section
+
+    titles = [t.title for t in tasks.values() if t.title]
+    evidence = {}
+    for n, line in rows:
+        s = line.strip()
+        if n in tasks:
+            continue
+        has_rel = any(word in s for word in dates_rel)
+        has_abs = any(word in s for word in dates_abs)
+        if not (has_rel or has_abs):
+            continue
+        if sections.get(n) == '# 近期计划':
+            # Only date-bearing plan notes are evidence; unrelated plan prose stays local.
+            include = has_rel or has_abs
+        else:
+            # Absolute-date evidence must clearly reference a task or
+            # continuation; this keeps unrelated dated jottings local.
+            include = has_rel or (has_abs and (bool(CONTINUE.search(s)) or any(t in s for t in titles)))
+        if include:
             evidence[n] = ID.sub('', s).strip()
     return tasks, evidence
-
 
 def choose_lines(day, prev, selector):
     tasks, evidence = inputs(day, prev)

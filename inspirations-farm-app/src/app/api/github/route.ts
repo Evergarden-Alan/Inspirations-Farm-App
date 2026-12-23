@@ -25,7 +25,10 @@ export async function GET(request: NextRequest) {
   const denied = guardApi(request);
   if (denied) return denied;
   try {
-    const items = await listInspirationsWithContent();
+    const archived = request.nextUrl.searchParams.get("archived") === "1";
+    const items = archived
+      ? (await listInspirationsWithContent({ includeCompleted: true })).filter((item) => item.status === "completed")
+      : await listInspirationsWithContent();
     return Response.json({ ok: true, items });
   } catch (err: unknown) {
     return githubErrorResponse(err);

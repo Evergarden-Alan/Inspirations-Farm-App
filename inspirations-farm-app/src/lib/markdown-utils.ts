@@ -73,6 +73,7 @@ export interface DailyTaskLocator {
   parentText: string | null;
   parentOccurrence: number | null;
   occurrence: number;
+  siblingCount: number;
   taskId: string | null;
 }
 
@@ -397,11 +398,22 @@ function normalizedTaskText(task: Pick<DailyTask, "text"> | string): string {
   return parseTaskMetadata(text).content;
 }
 
-function taskOccurrence(tasks: DailyTask[], target: DailyTask): number {
+function taskSiblings(tasks: DailyTask[], target: DailyTask): DailyTask[] {
   return tasks
-    .filter((task) => task.parentId === target.parentId && normalizedTaskText(task) === normalizedTaskText(target))
-    .sort((a, b) => a.lineNumber - b.lineNumber)
-    .findIndex((task) => task.lineNumber === target.lineNumber);
+    .filter((task) =>
+      task.parentId === target.parentId &&
+      task.indentLevel === target.indentLevel &&
+      normalizedTaskText(task) === normalizedTaskText(target)
+    )
+    .sort((a, b) => a.lineNumber - b.lineNumber);
+}
+
+function taskOccurrence(tasks: DailyTask[], target: DailyTask): number {
+  return taskSiblings(tasks, target).findIndex((task) => task.lineNumber === target.lineNumber);
+}
+
+function taskSiblingCount(tasks: DailyTask[], target: DailyTask): number {
+  return taskSiblings(tasks, target).length;
 }
 
 /** Build a locator that remains useful when line numbers shift after edits. */
@@ -421,6 +433,7 @@ export function createTaskLocator(
     parentText: parent ? normalizedTaskText(parent) : null,
     parentOccurrence: parent ? taskOccurrence(tasks, parent) : null,
     occurrence: taskOccurrence(tasks, task),
+    siblingCount: taskSiblingCount(tasks, task),
     taskId: task.taskId,
   };
 }
@@ -472,7 +485,11 @@ export function locateTask(
       matchesParent(task) &&
       taskOccurrence(tasks, task) === locator.occurrence
   );
-  return matches.length === 1 ? matches[0] : undefined;
+  if (matches.length !== 1) return undefined;
+  if (typeof locator.siblingCount !== "number" || taskSiblingCount(tasks, matches[0]) !== locator.siblingCount) {
+    return undefined;
+  }
+  return matches[0];
 }
 
 /** Assign parentId to each task based on indentLevel */
@@ -743,6 +760,28 @@ export function collectCodeRanges(root: MdastRoot): Array<{ start: number; end: 
   return ranges;
 }
 
+export function findFenceRanges(lines: string[]): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const open = lines[i].match(/^\s*(`{3,}|~{3,})/);
+    if (!open) continue;
+    const fence = open[1];
+    const closeRe = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`);
+    let end = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      if (closeRe.test(lines[j])) {
+        end = j;
+        break;
+      }
+    }
+    if (end !== -1) {
+      ranges.push({ start: i, end });
+      i = end;
+    }
+  }
+  return ranges;
+}
+
 // ── Markdown line manipulation ─────────────────────────
 
 /** Append a patch line to the ## 追加记录 section of an inspiration body.
@@ -795,11 +834,23 @@ export function insertSubtaskLine(
 ): string {
   const lines = content.split("\n");
   const codeLines = collectCodeLines(parseMarkdownAst(content));
+  const fenceRanges = findFenceRanges(lines);
   const subIndent = "\t".repeat(parentTask.indentLevel + 1);
   const newLine = `${subIndent}- [ ] ${subtaskText}`;
   let insertAt = parentTask.lineNumber;
 
   for (let i = parentTask.lineNumber + 1; i < lines.length; i++) {
+    const range = fenceRanges.find((candidate) => candidate.start === i);
+    if (range) {
+      const indentMatch = lines[i].match(/^(\s*)/);
+      const fenceLevel = calcIndent(indentMatch?.[1] ?? "").level;
+      if (fenceLevel > parentTask.indentLevel) {
+        insertAt = range.end;
+        i = range.end;
+        continue;
+      }
+      break;
+    }
     const line = lines[i];
     if (codeLines.has(i + 1)) break;
     const match = line.match(/^(\s*)[-+*]\s*\[/);

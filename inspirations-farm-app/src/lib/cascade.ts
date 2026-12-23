@@ -188,6 +188,7 @@ function recomputeAncestors(
   // Find the parent by walking up to the nearest task with less indent
   for (let p = changedIndex - 1; p >= 0; p--) {
     const parentLine = lines[p];
+    if (/^\s*#{1,6}(?:\s|$)/.test(parentLine) || /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(parentLine)) break;
     if (parentLine.trim() === "") continue;
 
     // Skip lines inside fenced code blocks

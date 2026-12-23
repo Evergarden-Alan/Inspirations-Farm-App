@@ -21,6 +21,7 @@ function addDays(date: string, days: number): string {
 }
 
 test("04:00 boundary shows switch notice and keeps writing old viewDate until click", async ({ page }) => {
+  test.setTimeout(60_000);
   const today = logicalDate(new Date());
   const nextDay = addDays(today, 1);
   await page.clock.install({ time: new Date(`${nextDay}T03:59:30+08:00`) });
@@ -49,6 +50,16 @@ test("04:00 boundary shows switch notice and keeps writing old viewDate until cl
   const notice = page.getByRole("status");
   await expect(notice).toContainText("新的一天已开始");
   await expect(page.getByText(today).first()).toBeVisible();
+
+  const taskText = `边界任务 ${randomUUID().slice(0, 8)}`;
+  await page.getByPlaceholder("添加任务...").fill(taskText);
+  await page.getByRole("button", { name: "添加新任务" }).click();
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    return String(data.content ?? "");
+  }, { timeout: 15_000 }).toContain(taskText);
 
   await notice.getByRole("button", { name: `切换到 ${nextDay}` }).click();
   await expect(page.getByText(nextDay).first()).toBeVisible();

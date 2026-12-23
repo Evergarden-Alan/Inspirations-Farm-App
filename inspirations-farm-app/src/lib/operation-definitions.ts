@@ -116,7 +116,10 @@ function requireTaskLocator(value: unknown): DailyTaskLocator {
     (typeof task.occurrence === "number" && Number.isInteger(task.occurrence) && task.occurrence >= 0);
   const validParentOccurrence = task.parentOccurrence === undefined || task.parentOccurrence === null ||
     (typeof task.parentOccurrence === "number" && Number.isInteger(task.parentOccurrence) && task.parentOccurrence >= 0);
-  if (!validBase || !validTaskId || !validLevel || !validOccurrence || !validParentOccurrence) {
+  const validSiblingCount = task.siblingCount === undefined ||
+    (typeof task.siblingCount === "number" && Number.isInteger(task.siblingCount) && task.siblingCount >= 0);
+  const requiresSiblingCount = typeof task.occurrence === "number" && typeof task.siblingCount !== "number";
+  if (!validBase || !validTaskId || !validLevel || !validOccurrence || !validParentOccurrence || !validSiblingCount || requiresSiblingCount) {
     throw new OperationError(400, "INVALID_TASK", "Invalid task locator");
   }
   return task as DailyTaskLocator;
@@ -126,6 +129,9 @@ function requireTaskText(value: unknown): string {
   const text = requireString(value, "text", MAX_TASK_TEXT_LENGTH);
   if (/[\r\n]/.test(text)) {
     throw new OperationError(400, "INVALID_TASK_TEXT", "Task text must be a single line");
+  }
+  if (/\^if-/i.test(text)) {
+    throw new OperationError(400, "INVALID_TASK_TEXT", "Task text contains a reserved task id marker");
   }
   return text;
 }
@@ -139,6 +145,17 @@ function validateTaskContent(content: string): DailyTask[] {
       throw new OperationError(409, "DUPLICATE_TASK_ID", "Daily journal contains duplicate task ids");
     }
     throw error;
+  }
+  const lines = content.split("\n");
+  for (const task of tasks) {
+    const line = lines[task.lineNumber] ?? "";
+    const markers = line.match(/\^if-/gi) ?? [];
+    if (markers.length === 0) continue;
+    const valid = markers.length === 1 && Boolean(task.taskId) &&
+      line.trimEnd().toLowerCase().endsWith(`^if-${task.taskId}`);
+    if (!valid) {
+      throw new OperationError(409, "INVALID_TASK_ID", "Daily journal contains an invalid or repeated task id");
+    }
   }
   return tasks;
 }

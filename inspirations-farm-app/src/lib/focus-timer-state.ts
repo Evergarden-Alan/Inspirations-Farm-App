@@ -184,9 +184,12 @@ function resolveLegacyTask(
     const current = createTaskLocator(task, tasks);
     return current.text === text &&
       current.indent === locator.indent &&
-      current.parentText === (locator.parentText ?? null);
+      current.parentText === (locator.parentText ?? null) &&
+      task.lineNumber === locator.lineNumber;
   });
-  return matches.length === 1 ? matches[0] : null;
+  if (matches.length !== 1) return null;
+  if (!matches[0].taskId) return null;
+  return matches[0];
 }
 
 export function migrateFocusTimerState(

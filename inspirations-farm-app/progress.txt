@@ -5,6 +5,7 @@ Done
 - S2 Task 10 test-vault integration, production-mode E2E and phase 2 verification records
 - S3 Task 1–12 logical day controller, persistent task IDs, task operations, focus migration/tabs, request gates/events/drafts, archive UI, media fixes and E2E/verification
 - Rollover ID sample: passed (external Hermes script isolated replay verified 2026-12-23; production 07:30 run not verified)
+- S3 independent review fixes (locator identity, markers, markdown boundaries, date guards, focus ownership, archive list, Hermes hardening) and re-verification
 
 Doing
 - Phase 3 review only

@@ -121,7 +121,7 @@ test("switching while paused settles the old target and keeps the new one paused
 });
 
 test("legacy v1 timer state migrates strictly and malformed v3 state is rejected", () => {
-  const tasks = parseTasks("- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n- [ ] 旧任务");
+  const tasks = parseTasks("- [ ] a ^if-11111111-1111-4111-8111-111111111111\n- [ ] b\n- [ ] c\n- [ ] d\n- [ ] 旧任务 ^if-22222222-2222-4222-8222-222222222222");
   const task = createTaskLocator(tasks[4], tasks);
   const migrated = parseFocusTimerState({
     version: 1,

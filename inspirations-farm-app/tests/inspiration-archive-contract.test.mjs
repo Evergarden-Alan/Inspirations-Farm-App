@@ -27,3 +27,12 @@ test("permanent delete is not optimistic and failures keep the item", () => {
   assert.match(fn.slice(okIndex), /setItems\(/);
   assert.match(fn, /result\.state === "pending_verification"/);
 });
+
+test("archived items remain recoverable through the archived API list", () => {
+  const source = readFileSync(new URL("../src/features/inspirations/inspiration-feed.tsx", import.meta.url), "utf8");
+  const route = readFileSync(new URL("../src/app/api/github/route.ts", import.meta.url), "utf8");
+  assert.match(source, /archived=1/);
+  assert.match(source, /archivedItems/);
+  assert.match(source, /已归档/);
+  assert.match(route, /archived/);
+});

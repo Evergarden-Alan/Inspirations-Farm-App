@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Lightbulb, Trash2, Send, MessageSquarePlus, Loader2, ChevronDown, ChevronUp, Undo2, MoreHorizontal, Search, Sprout, X } from "lucide-react";
+import { Check, Lightbulb, Trash2, Send, MessageSquarePlus, Loader2, ChevronDown, ChevronUp, MoreHorizontal, Search, Sprout, X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -84,6 +84,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const { viewDate } = useLogicalDay();
   const [sourceId] = useState(createSourceId);
   const gateRef = useRef(createRequestGate());
+  const archivedGateRef = useRef(createRequestGate());
 
   // ── Fetch list ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -204,12 +205,33 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     }
   }
 
-  // ── Archive with restore ────────────────────────────
-  const [archivedNotice, setArchivedNotice] = useState<{
-    item: Inspiration;
-    newSha: string;
-  } | null>(null);
+  // ── Archive with persistent restore list ────────────
+  const [archivedItems, setArchivedItems] = useState<Inspiration[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [archivedLoading, setArchivedLoading] = useState(false);
   const [permanentDeleteFor, setPermanentDeleteFor] = useState<Inspiration | null>(null);
+
+  async function fetchArchived() {
+    const token = archivedGateRef.current.begin();
+    setArchivedLoading(true);
+    try {
+      const res = await apiFetch("/api/github?archived=1");
+      const data = await res.json();
+      if (!archivedGateRef.current.isLatest(token)) return;
+      if (data.ok) setArchivedItems(data.items ?? []);
+      else setError(data.error ?? "Failed to load archived items");
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("Network error");
+    } finally {
+      if (archivedGateRef.current.isLatest(token)) setArchivedLoading(false);
+    }
+  }
+
+  async function toggleArchived() {
+    const next = !showArchived;
+    setShowArchived(next);
+    if (next) await fetchArchived();
+  }
 
   async function handleArchive(item: Inspiration) {
     setActionLoading(item.sha);
@@ -223,7 +245,12 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       if (result.ok) {
         const newSha = String(result.result?.sha ?? item.sha);
         setItems((prev) => prev.filter((i) => i.path !== item.path));
-        setArchivedNotice({ item, newSha });
+        setArchivedItems((prev) =>
+          prev.some((entry) => entry.path === item.path)
+            ? prev
+            : [{ ...item, sha: newSha, status: "completed" }, ...prev]
+        );
+        setShowArchived(true);
         toast.success(`已归档「${item.title}」`);
       } else if (result.state === "pending_verification") {
         toast.error("结果待确认，请刷新核对");
@@ -237,19 +264,17 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     }
   }
 
-  async function handleRestoreArchived() {
-    if (!archivedNotice) return;
-    const { item, newSha } = archivedNotice;
-    setActionLoading(newSha);
+  async function handleRestoreArchived(item: Inspiration) {
+    setActionLoading(item.sha);
     setError(null);
     try {
       const result = await apiOperation(
         "setInspirationStatus",
         { status: "active" },
-        { targetId: item.id, baseRevision: newSha },
+        { targetId: item.id, baseRevision: item.sha },
       );
       if (result.ok) {
-        setArchivedNotice(null);
+        setArchivedItems((prev) => prev.filter((entry) => entry.path !== item.path));
         await fetchItems();
         toast.success("已恢复灵感");
       } else if (result.state === "pending_verification") {
@@ -275,6 +300,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       );
       if (result.ok) {
         setItems((prev) => prev.filter((i) => i.path !== item.path));
+        setArchivedItems((prev) => prev.filter((i) => i.path !== item.path));
         setPermanentDeleteFor(null);
         toast.success(`已永久删除「${item.title}」`);
       } else if (result.state === "pending_verification") {
@@ -476,13 +502,23 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
             <h2 className="farm-display text-2xl font-semibold text-[var(--farm-ink)]">灵感种子库</h2>
           </div>
         </div>
-        {items.length > 0 && (
-          <span className="rounded-full border border-[var(--farm-line)] bg-[var(--farm-paper)]/70 px-3 py-1 text-xs tabular-nums text-[var(--farm-muted)]">
-            {filteredItems.length !== items.length
-              ? `${filteredItems.length} / ${items.length}`
-              : `${items.length} 条`}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {items.length > 0 && (
+            <span className="rounded-full border border-[var(--farm-line)] bg-[var(--farm-paper)]/70 px-3 py-1 text-xs tabular-nums text-[var(--farm-muted)]">
+              {filteredItems.length !== items.length
+                ? `${filteredItems.length} / ${items.length}`
+                : `${items.length} 条`}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void toggleArchived()}
+            aria-pressed={showArchived}
+            className="rounded-full border border-[var(--farm-line)] bg-[var(--farm-paper)]/70 px-3 py-1 text-xs text-[var(--farm-muted)] hover:text-[var(--farm-ink)]"
+          >
+            已归档
+          </button>
+        </div>
       </div>
 
       {/* Capture Zone — desktop only; mobile uses FAB */}
@@ -627,28 +663,45 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         </section>
       )}
 
-      {/* Archived notice with restore */}
-      <AnimatePresence>
-        {archivedNotice && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ duration: 0.18 }}
-            className="flex items-center justify-between gap-3 rounded-xl bg-[var(--farm-green-strong)] px-3 py-2 text-sm text-[var(--primary-foreground)] shadow-lg"
-          >
-            <span className="text-xs opacity-75">已归档「{archivedNotice.item.title}」</span>
-            <button
-              onClick={handleRestoreArchived}
-              disabled={actionLoading !== null}
-              className="flex shrink-0 items-center gap-1 text-xs font-semibold hover:opacity-75 disabled:opacity-50"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              恢复
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {showArchived && (
+        <section className="space-y-2 rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)]/70 p-3" aria-label="已归档灵感">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold text-[var(--farm-ink)]">已归档</p>
+            <span className="font-mono text-[10px] text-[var(--farm-muted)]">{archivedItems.length} 条</span>
+          </div>
+          {archivedLoading ? (
+            <p className="py-2 text-xs text-[var(--farm-muted)]">正在加载已归档...</p>
+          ) : archivedItems.length === 0 ? (
+            <p className="py-2 text-xs text-[var(--farm-muted)]">暂无已归档灵感</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {archivedItems.map((item) => (
+                <li key={item.path} className="flex items-center justify-between gap-2 rounded-xl bg-[var(--farm-paper-raised)] px-3 py-2">
+                  <span className="min-w-0 truncate text-xs text-[var(--farm-ink)]">{item.title}</span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreArchived(item)}
+                      disabled={actionLoading !== null}
+                      className="text-xs font-semibold text-[var(--farm-green)] disabled:opacity-50"
+                    >
+                      恢复
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPermanentDeleteFor(item)}
+                      disabled={actionLoading !== null}
+                      className="text-xs text-[var(--farm-danger)] disabled:opacity-50"
+                    >
+                      永久删除…
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {permanentDeleteFor && (
         <div

@@ -25,7 +25,7 @@ import {
   takeOverFocusTimer,
   type FocusTimerState,
 } from "@/lib/focus-timer-state";
-import { broadcastFocusState, getTabOwnerId, subscribeFocusState } from "@/lib/focus-tab-owner";
+import { broadcastFocusCleared, broadcastFocusState, getTabOwnerId, subscribeFocusState } from "@/lib/focus-tab-owner";
 import type { DailyTask } from "@/lib/github";
 
 interface FocusTimerProps {
@@ -69,13 +69,18 @@ export function FocusTimer({
   const controlsDisabled = isCompleting || !ownsTimer;
 
   useEffect(() => {
-    return subscribeFocusState((incoming) => {
-      if (incoming.sessionId !== timerState.sessionId) return;
-      setTimerState(incoming);
-      setClockNow(Date.now());
-      onTimerStateChange(incoming);
-    });
-  }, [timerState.sessionId, onTimerStateChange]);
+    return subscribeFocusState(
+      (incoming) => {
+        if (incoming.sessionId !== timerState.sessionId) return;
+        setTimerState(incoming);
+        setClockNow(Date.now());
+        onTimerStateChange(incoming);
+      },
+      (clearedSessionId) => {
+        if (clearedSessionId === timerState.sessionId) onAbort();
+      },
+    );
+  }, [onAbort, onTimerStateChange, timerState.sessionId]);
 
   useEffect(() => {
     if (timerState.isPaused) return;
@@ -141,6 +146,7 @@ export function FocusTimer({
 
     if (saved) {
       clearFocusTimerState(finalizedState.sessionId);
+      broadcastFocusCleared(finalizedState.sessionId);
       onFinished();
       return;
     }
@@ -152,6 +158,7 @@ export function FocusTimer({
   const handleAbort = useCallback(() => {
     if (!ownsTimer) return;
     clearFocusTimerState(timerState.sessionId);
+    broadcastFocusCleared(timerState.sessionId);
     onAbort();
   }, [onAbort, ownsTimer, timerState.sessionId]);
 

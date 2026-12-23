@@ -99,6 +99,36 @@ class Rules(unittest.TestCase):
         self.assertEqual(r.prepare(DATE, prev, EMPTY, filtered)[1], 3)
 
 
+    def test_negated_continuation_and_four_space_children(self):
+        for text in ['明天不想继续整组校对样章', '明天不打算继续校对样章', '明天不需要顺延校对样章']:
+            prev = PREV.split('- **20:15**')[0] + '- **20:15** ' + text + '\n'
+            with self.assertRaises(r.Stop):
+                r.prepare(DATE, prev, EMPTY, lambda _, t=text: selection(GROUP, GROUP + 1, GROUP + 2))
+
+        four_space = PREV.replace('\t- [ ] 待校对 A', '    - [ ] 待校对 A').replace('\t- [ ] 待校对 B', '    - [ ] 待校对 B')
+        text, count = r.prepare(DATE, four_space, EMPTY, choose)
+        self.assertEqual(count, 3)
+        self.assertIn('^if-fa6d39d1-37af-4817-bfc3-d34f88515e19', text)
+        self.assertIn('^if-76a76373-5907-4e60-b600-431b8d094bb8', text)
+
+    def test_private_dated_jottings_not_sent(self):
+        prev = PREV + '- **10:00** 2026-12-23 私人诊断记录\n- **10:01** 12月23日 医院记录\n'
+
+        def filtered(data):
+            rendered = str(data)
+            self.assertNotIn('私人诊断记录', rendered)
+            self.assertNotIn('医院记录', rendered)
+            return choose(data)
+
+        self.assertEqual(r.prepare(DATE, prev, EMPTY, filtered)[1], 3)
+
+    def test_indented_code_sample_does_not_break_schedule(self):
+        prev = PREV.replace('---\n\n# 本日总结', '\n    - [ ] 代码示例\n\n---\n\n# 本日总结')
+        note = len(prev.splitlines())
+        selection_with_note = lambda _: {'carry': [{'line': i, 'evidence': note} for i in (GROUP, GROUP + 1, GROUP + 2)], 'new': []}
+        self.assertEqual(r.prepare(DATE, prev, EMPTY, selection_with_note)[1], 3)
+
+
 class IsolatedGit(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', '-C', self.repo, *args], stderr=subprocess.PIPE).decode().strip()

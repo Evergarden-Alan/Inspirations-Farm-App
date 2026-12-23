@@ -67,3 +67,18 @@ test("all-zero focus session makes no markdown changes", () => {
   }]);
   assert.equal(updated, content);
 });
+
+test("v2 migration refuses a surviving same-name task without a stable taskId", () => {
+  const legacyContent = "- [ ] 父\n  - [ ] same\n  - [ ] same\n";
+  const legacyTasks = parseTasks(legacyContent);
+  const deletedFirst = parseTasks("- [ ] 父\n  - [ ] same\n");
+  const v2 = {
+    version: 2, sessionId: "s-legacy", date: "2026-07-01", path: "Journal/Daily/2026-07-01.md",
+    task: { lineNumber: 1, text: "same", indent: "  ", parentText: "父" },
+    targetMode: "task",
+    sessions: [{ taskLocator: { lineNumber: 1, text: "same", indent: "  ", parentText: "父" }, elapsedSeconds: 60, baseDurationSeconds: 0 }],
+    activeSessionIndex: 0, segmentStartedAt: 1000, segmentElapsedSeconds: 0, isPaused: true,
+  };
+  assert.equal(migrateFocusTimerState(v2, deletedFirst), null);
+  assert.equal(legacyTasks.filter((task) => task.taskId === null).length, 3);
+});

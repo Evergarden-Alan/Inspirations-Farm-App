@@ -29,11 +29,13 @@ test("duplicate task IDs are rejected for writes", () => {
 });
 
 test("legacy locator never falls back to a same-name sibling after target disappears", () => {
-  const content = "- [ ] 父\n  - [ ] 相同\n  - [ ] 相同";
-  const tasks = parseTasks(content);
-  const locator = createTaskLocator(tasks[2], tasks);
-  const shifted = parseTasks("- [ ] 父\n  - [ ] 相同");
-  assert.equal(locateTask(shifted, locator), undefined);
+  for (const targetIndex of [1, 2]) {
+    const content = "- [ ] 父\n  - [ ] 相同\n  - [ ] 相同";
+    const tasks = parseTasks(content);
+    const locator = createTaskLocator(tasks[targetIndex], tasks);
+    const shifted = parseTasks("- [ ] 父\n  - [ ] 相同");
+    assert.equal(locateTask(shifted, locator), undefined);
+  }
 });
 
 test("taskId locator ignores line moves and rejects duplicates", () => {

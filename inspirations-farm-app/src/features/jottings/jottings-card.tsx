@@ -48,10 +48,11 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const { viewDate: date } = useLogicalDay();
   const [sourceId] = useState(createSourceId);
   const gateRef = useRef(createRequestGate());
+  const dateRef = useRef(date);
   const [notes, setNotes] = useState<DailyNote[]>(() => initialNotes?.notes ?? []);
   const [dailySha, setDailySha] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialNotes);
-  const [noteText, setNoteText] = useState(() => loadDateDraft("jottings-note", date));
+  const [noteText, setNoteText] = useState("");
   const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
@@ -59,25 +60,39 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<{ time: string; text: string; occurrence: number } | null>(null);
 
+  useEffect(() => {
+    dateRef.current = date;
+  }, [date]);
+
   // ── Fetch ───────────────────────────────────────────
   const fetchNotes = useCallback(async () => {
+    const requestDate = date;
     const token = gateRef.current.begin();
     try {
-      const res = await apiFetch(`/api/daily?date=${date}`);
+      const res = await apiFetch(`/api/daily?date=${requestDate}`);
       const data = await res.json();
-      if (!gateRef.current.isLatest(token)) return;
+      if (!gateRef.current.isLatest(token) || dateRef.current !== requestDate) return;
       if (data.ok) {
         setNotes(data.notes ?? []);
         setDailySha(data.exists ? data.sha ?? null : null);
       }
     } catch (err) {
-      if (gateRef.current.isLatest(token) && !(err instanceof AuthError)) setError("Network error");
+      if (gateRef.current.isLatest(token) && dateRef.current === requestDate && !(err instanceof AuthError)) {
+        setError("Network error");
+      }
     } finally {
-      if (gateRef.current.isLatest(token)) setLoading(false);
+      if (gateRef.current.isLatest(token) && dateRef.current === requestDate) setLoading(false);
     }
   }, [date]);
 
   useEffect(() => {
+    gateRef.current.cancel();
+    const resetTimer = setTimeout(() => {
+      setNotes([]);
+      setDailySha(null);
+      setLoading(true);
+      setNoteText(loadDateDraft("jottings-note", date));
+    }, 0);
     const initialFetchTimer = setTimeout(() => void fetchNotes(), 0);
 
     // Refresh when another component modifies the daily journal
@@ -97,10 +112,9 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       if (detail?.date === date) void fetchNotes();
     }
     window.addEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
-    const draftTimer = setTimeout(() => setNoteText(loadDateDraft("jottings-note", date)), 0);
     return () => {
+      if (resetTimer) clearTimeout(resetTimer);
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
-      if (draftTimer) clearTimeout(draftTimer);
       window.removeEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
     };
   }, [date, fetchNotes, sourceId]);
@@ -109,6 +123,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   async function handleAddNote() {
     const text = noteText.trim();
     if (!text || acting) return;
+    const requestDate = date;
 
     setActing(true);
     setError(null);
@@ -116,8 +131,9 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       const result = await apiOperation(
         "addNote",
         { content: text },
-        { targetDate: date, baseRevision: dailySha },
+        { targetDate: requestDate, baseRevision: dailySha },
       );
+      if (dateRef.current !== requestDate) return;
       if (result.ok) {
         const content = String(result.result?.content ?? "");
         const sha = String(result.result?.sha ?? "");
@@ -147,6 +163,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const handleAttach = useCallback(
     async (anchor: { time: string; text: string; occurrence: number }, file: File) => {
       const key = `${anchor.time}|${anchor.text}|${anchor.occurrence}`;
+      const requestDate = date;
       setUploadingKey(key);
       setError(null);
       try {
@@ -160,8 +177,9 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
             occurrence: anchor.occurrence,
             imageBase64,
           },
-          { targetDate: date, baseRevision: dailySha },
+          { targetDate: requestDate, baseRevision: dailySha },
         );
+        if (dateRef.current !== requestDate) return;
         if (result.ok) {
           const content = String(result.result?.content ?? "");
           const sha = String(result.result?.sha ?? "");

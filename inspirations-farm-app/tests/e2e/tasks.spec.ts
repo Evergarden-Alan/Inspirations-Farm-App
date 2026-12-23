@@ -15,7 +15,7 @@ function logicalDate(now: Date): string {
 }
 
 test("task add and target-value done persist persistent IDs", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const today = logicalDate(new Date());
   await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
   await page.request.post(`${UPSTASH}/__reset`);
@@ -61,4 +61,70 @@ test("task add and target-value done persist persistent IDs", async ({ page }) =
     const data = await res.json();
     return String(data.content ?? "");
   }, { timeout: 15_000 }).toMatch(new RegExp(`- \\[x\\] ${taskText}.*\\^if-`));
+
+  // Add a subtask through the UI and verify both persistent IDs persist.
+  await page.getByText(taskText, { exact: false }).first().hover();
+  await page.getByRole("button", { name: `为「${taskText}」添加子任务` }).click();
+  const childText = `子任务 ${randomUUID().slice(0, 8)}`;
+  await page.getByPlaceholder("子任务...").fill(childText);
+  await page.getByTitle("确认").click();
+  await expect(page.getByText(childText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    return String(data.content ?? "");
+  }, { timeout: 15_000 }).toContain(childText);
+
+  // Delete the parent with its child through the UI; the child disappears too.
+  await page.getByRole("button", { name: `删除「${taskText}」` }).click();
+  await page.getByRole("button", { name: "删除", exact: true }).click();
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    return String(data.content ?? "");
+  }, { timeout: 15_000 }).not.toContain(childText);
+
+  // Seed a task whose subtree contains a fenced code block, then delete it in the UI.
+  let currentContent = "";
+  let currentSha = "";
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    currentContent = String(data.content ?? "");
+    currentSha = String(data.sha ?? "");
+    return currentContent;
+  }, { timeout: 15_000 }).not.toContain(taskText);
+  const fenceParent = `围栏父任务 ${randomUUID().slice(0, 6)}`;
+  const fenceSibling = `围栏兄弟 ${randomUUID().slice(0, 6)}`;
+  const fencedBlock = `- [ ] ${fenceParent}\n  \`\`\`\n  code\n  \`\`\`\n- [ ] ${fenceSibling}\n`;
+  const patched = currentContent.replace("# 当日日程\n", `# 当日日程\n${fencedBlock}`);
+  const update = await page.request.post(`${ORIGIN}/api/operations`, {
+    headers: { Origin: ORIGIN },
+    data: {
+      operationId: randomUUID(),
+      kind: "updateDaily",
+      targetDate: today,
+      targetId: null,
+      baseRevision: currentSha,
+      payload: { content: patched },
+    },
+  });
+  expect(update.status()).toBe(200);
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    return String(data.content ?? "");
+  }, { timeout: 15_000 }).toContain(fenceParent);
+  await page.reload();
+  await expect(page.getByText(fenceParent, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: `删除「${fenceParent}」` }).click();
+  await page.getByRole("button", { name: "删除", exact: true }).click();
+  await expect.poll(async () => {
+    const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
+    const data = await res.json();
+    return String(data.content ?? "");
+  }, { timeout: 15_000 }).not.toContain(fenceParent);
+  const finalContent = await (await page.request.get(`${ORIGIN}/api/daily?date=${today}`)).json();
+  expect(finalContent.content).toContain(fenceSibling);
+  expect(finalContent.content).not.toContain("code");
 });

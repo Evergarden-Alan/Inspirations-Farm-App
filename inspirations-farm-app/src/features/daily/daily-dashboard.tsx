@@ -32,10 +32,13 @@ import {
   clearFocusTimerState,
   createFocusTimerState,
   finalizeFocusTimer,
+  isFocusOwner,
   readFocusTimerStorage,
   saveFocusTimerState,
+  takeOverFocusTimer,
   type FocusTimerState,
 } from "@/lib/focus-timer-state";
+import { broadcastFocusCleared, broadcastFocusState, getTabOwnerId } from "@/lib/focus-tab-owner";
 import {
   formatSecondsToMdDuration,
   parseDurationToSeconds,
@@ -52,6 +55,7 @@ interface DailyState {
 }
 
 interface DailyDashboardProps {
+  initialDate?: string;
   initialDaily?: {
     exists: boolean;
     path?: string;
@@ -125,20 +129,23 @@ function getTaskSubtreeSize(tasks: DailyTask[], index: number): number {
   return size;
 }
 
-export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
+export function DailyDashboard({ initialDaily, initialDate }: DailyDashboardProps = {}) {
+  const { viewDate: date } = useLogicalDay();
+  const initialMatchesView = initialDate === undefined || initialDate === date;
+  const usableInitialDaily = initialMatchesView ? initialDaily : undefined;
   const [state, setState] = useState<DailyState | null>(() => {
-    if (!initialDaily) return null;
-    return initialDaily.exists
+    if (!usableInitialDaily) return null;
+    return usableInitialDaily.exists
       ? {
           exists: true,
-          path: initialDaily.path,
-          sha: initialDaily.sha,
-          content: initialDaily.content,
-          tasks: initialDaily.tasks ?? [],
+          path: usableInitialDaily.path,
+          sha: usableInitialDaily.sha,
+          content: usableInitialDaily.content,
+          tasks: usableInitialDaily.tasks ?? [],
         }
       : { exists: false };
   });
-  const [loading, setLoading] = useState(!initialDaily);
+  const [loading, setLoading] = useState(!usableInitialDaily);
   const [acting, setActing] = useState(false);
   const [newTask, setNewTask] = useState("");
   const [taskPriority, setTaskPriority] = useState<Priority>("p2");
@@ -153,11 +160,16 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const [focusRecovery, setFocusRecovery] = useState<FocusRecovery | null>(null);
   const recoveryCheckedRef = useRef(false);
-  const { viewDate: date } = useLogicalDay();
   const [sourceId] = useState(createSourceId);
+  const [tabOwnerId] = useState(getTabOwnerId);
   const gateRef = useRef(createRequestGate());
   const loadedDateRef = useRef(date);
+  const dateRef = useRef(date);
   const busy = acting || pendingOperationId !== null;
+
+  useEffect(() => {
+    dateRef.current = date;
+  }, [date]);
 
   // ── Check for active timer on mount ─────────────────
   useEffect(() => {
@@ -214,13 +226,16 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   async function handleVerifyPending() {
     if (!pendingOperationId || acting) return;
+    const requestDate = date;
     setActing(true);
     setError(null);
     try {
       const status = await getOperationStatus(pendingOperationId);
+      if (dateRef.current !== requestDate) return;
       if (status.state === "committed") {
         setPendingOperationId(null);
         const latest = await fetchJournal();
+        if (dateRef.current !== requestDate) return;
         if (latest?.exists && latest.path && latest.sha && latest.content) {
           window.dispatchEvent(
             new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
@@ -289,7 +304,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   }, [date]);
 
   useEffect(() => {
-    const initialFetchTimer = !initialDaily
+    const initialFetchTimer = !usableInitialDaily
       ? setTimeout(() => void fetchJournal(), 0)
       : undefined;
 
@@ -319,7 +334,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       if (initialFetchTimer) clearTimeout(initialFetchTimer);
       window.removeEventListener(DAILY_UPDATED_EVENT, handleDailyUpdate);
     };
-  }, [date, fetchJournal, initialDaily, sourceId]);
+  }, [date, fetchJournal, usableInitialDaily, sourceId]);
 
   useEffect(() => {
     if (loadedDateRef.current === date) return;
@@ -334,10 +349,12 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   // ── Create journal ──────────────────────────────────
   async function handleCreate() {
     if (pendingOperationId) return;
+    const requestDate = date;
     setActing(true);
     setError(null);
     try {
-      const result = await apiOperation("createDaily", {}, { targetDate: date });
+      const result = await apiOperation("createDaily", {}, { targetDate: requestDate });
+      if (dateRef.current !== requestDate) return;
       if (result.ok) {
         await fetchJournal();
       } else if (result.state === "pending_verification") {
@@ -366,6 +383,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       return;
     }
 
+    const requestDate = date;
     const locator = createTaskLocator(originalTask, state.tasks);
     setActing(true);
     setError(null);
@@ -374,8 +392,9 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const result = await apiOperation(
         "setTaskDone",
         { task: locator, done: !originalTask.done },
-        { targetDate: date, baseRevision: state.sha },
+        { targetDate: requestDate, baseRevision: state.sha },
       );
+      if (dateRef.current !== requestDate) return;
       if (!result.ok && result.state === "pending_verification") {
         markPending(result.operationId);
         return;
@@ -407,6 +426,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     const text = newTask.trim();
     if (pendingOperationId || !text || !state?.sha || !state.path) return;
 
+    const requestDate = date;
     setActing(true);
     setError(null);
 
@@ -414,8 +434,9 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const result = await apiOperation(
         "addTask",
         { text, priority: taskPriority },
-        { targetDate: date, baseRevision: state.sha },
+        { targetDate: requestDate, baseRevision: state.sha },
       );
+      if (dateRef.current !== requestDate) return;
       if (!result.ok && result.state === "pending_verification") {
         markPending(result.operationId);
         return;
@@ -444,6 +465,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     const text = subText.trim();
     if (pendingOperationId || !text || !state?.sha || !state.path || !state.tasks) return;
 
+    const requestDate = date;
     const parentLocator = createTaskLocator(parentTask, state.tasks);
     setActing(true);
     setError(null);
@@ -452,8 +474,9 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const result = await apiOperation(
         "addSubtask",
         { parent: parentLocator, text },
-        { targetDate: date, baseRevision: state.sha },
+        { targetDate: requestDate, baseRevision: state.sha },
       );
+      if (dateRef.current !== requestDate) return;
       if (!result.ok && result.state === "pending_verification") {
         markPending(result.operationId);
         return;
@@ -511,6 +534,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       return;
     }
 
+    const requestDate = date;
     const locator = createTaskLocator(task, state.tasks);
     setActing(true);
     setDeletingTaskId(task.id);
@@ -520,8 +544,9 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       const result = await apiOperation(
         "deleteTask",
         { task: locator },
-        { targetDate: date, baseRevision: state.sha },
+        { targetDate: requestDate, baseRevision: state.sha },
       );
+      if (dateRef.current !== requestDate) return;
       if (!result.ok && result.state === "pending_verification") {
         markPending(result.operationId);
         return;
@@ -614,7 +639,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         taskLocator: createTaskLocator(target, state.tasks!),
         baseDurationSeconds: parseDurationToSeconds(target.focusDuration) ?? 0,
       })),
-    });
+    }, Date.now(), undefined, tabOwnerId);
     saveFocusTimerState(timer);
     setFocusSession({
       task,
@@ -627,6 +652,10 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   function handleContinueRecoveredFocus() {
     if (!focusRecovery || focusRecovery.kind !== "state") return;
     const stored = focusRecovery.state;
+    if (!isFocusOwner(stored, tabOwnerId)) {
+      toast.info("请先接管该专注会话");
+      return;
+    }
     setFocusRecovery(null);
     setFocusSession({
       task: recoveredTask(stored),
@@ -638,6 +667,10 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   async function handleSaveRecoveredFocus() {
     if (!focusRecovery || focusRecovery.kind !== "state") return;
+    if (!isFocusOwner(focusRecovery.state, tabOwnerId)) {
+      toast.info("请先接管该专注会话");
+      return;
+    }
     const finalized = finalizeFocusTimer(focusRecovery.state, Date.now());
     const saved = await handleSaveFocusSession(finalized);
     if (saved) {
@@ -646,15 +679,32 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     }
   }
 
+  function handleTakeOverRecoveredFocus() {
+    if (!focusRecovery || focusRecovery.kind !== "state") return;
+    const next = takeOverFocusTimer(focusRecovery.state, tabOwnerId);
+    saveFocusTimerState(next);
+    broadcastFocusState(next);
+    setFocusRecovery({ ...focusRecovery, state: next });
+  }
+
   function handleDiscardRecoveredFocus() {
     if (!focusRecovery) return;
-    if (focusRecovery.kind === "state") clearFocusTimerState(focusRecovery.state.sessionId);
-    else clearFocusTimerState();
+    if (focusRecovery.kind === "state") {
+      if (!isFocusOwner(focusRecovery.state, tabOwnerId)) {
+        toast.info("请先接管该专注会话");
+        return;
+      }
+      clearFocusTimerState(focusRecovery.state.sessionId);
+      broadcastFocusCleared(focusRecovery.state.sessionId);
+    } else {
+      clearFocusTimerState();
+    }
     setFocusRecovery(null);
   }
 
   async function handleSaveFocusSession(timer: FocusTimerState): Promise<boolean> {
     if (pendingOperationId) return false;
+    const requestDate = date;
     if (timer.date === date && (!state?.content || !state.sha || !state.path || !state.tasks)) return false;
 
     const sessionsWithTime = timer.sessions.filter((session) => session.elapsedSeconds > 0);
@@ -708,12 +758,12 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         throw err;
       }
 
-      if (timer.date === date) {
+      if (timer.date === requestDate && dateRef.current === requestDate) {
         const content = String(result.result?.content ?? state?.content ?? "");
         const sha = String(result.result?.sha ?? state?.sha ?? "");
         const path = String(result.result?.path ?? state?.path ?? "");
         publishDaily(content, sha, path);
-      } else {
+      } else if (timer.date !== requestDate) {
         setFocusRecovery(null);
       }
       toast.success(`专注时长已保存 · ${formatSecondsToMdDuration(
@@ -831,13 +881,19 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
               <span>发现 {focusRecovery.state.date} 未保存的专注记录</span>
             )}
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              {focusRecovery.kind === "state" && (
+              {focusRecovery.kind === "state" && !isFocusOwner(focusRecovery.state, tabOwnerId) ? (
+                <button type="button" onClick={handleTakeOverRecoveredFocus} className="underline">接管计时</button>
+              ) : (
                 <>
-                  <button type="button" onClick={handleContinueRecoveredFocus} className="underline">继续原日期计时</button>
-                  <button type="button" onClick={() => void handleSaveRecoveredFocus()} disabled={acting} className="underline disabled:opacity-50">保存到原日期</button>
+                  {focusRecovery.kind === "state" && (
+                    <>
+                      <button type="button" onClick={handleContinueRecoveredFocus} className="underline">继续原日期计时</button>
+                      <button type="button" onClick={() => void handleSaveRecoveredFocus()} disabled={acting} className="underline disabled:opacity-50">保存到原日期</button>
+                    </>
+                  )}
+                  <button type="button" onClick={handleDiscardRecoveredFocus} className="underline">丢弃</button>
                 </>
               )}
-              <button type="button" onClick={handleDiscardRecoveredFocus} className="underline">丢弃</button>
             </div>
           </div>
         )}

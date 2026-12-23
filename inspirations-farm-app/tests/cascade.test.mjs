@@ -33,3 +33,37 @@ test("cascade toggle updates grandparent when parent state changes", () => {
   const out = cascadeSetAtLine(content, 2, true);
   assert.equal(out, "- [x] grandparent\n  - [x] parent\n    - [x] child");
 });
+
+test("ancestor recomputation never crosses a section boundary", () => {
+  const content = [
+    "# 近期计划",
+    "- [ ] oldparent",
+    "  - [x] oldchild",
+    "# 当日日程",
+    "  - [ ] current",
+  ].join("\n");
+  const out = cascadeSetAtLine(content, 4, true);
+  assert.match(out, /# 近期计划\n- \[ \] oldparent\n  - \[x\] oldchild/);
+  assert.match(out, /# 当日日程\n  - \[x\] current/);
+});
+
+test("subtask insertion skips a nested code fence and stays inside parent", () => {
+  const content = [
+    "- [ ] parent",
+    "\t- [ ] child",
+    "\t  ```",
+    "\t  code",
+    "\t  ```",
+    "\t  - [ ] after",
+    "- [ ] sibling",
+  ].join("\n");
+  const tasks = parseTasks(content);
+  const out = insertSubtaskLine(content, tasks[0], "new");
+  const after = parseTasks(out);
+  const parent = after.find((task) => task.displayText === "parent");
+  const newTask = after.find((task) => task.displayText === "new");
+  const later = after.find((task) => task.displayText === "after");
+  assert.equal(newTask.parentId, parent.id);
+  assert.equal(later.parentId, after.find((task) => task.displayText === "child").id);
+  assert.ok(out.indexOf("\t  - [ ] after") < out.indexOf("\t- [ ] new"));
+});
