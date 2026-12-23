@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
-import { apiFetch, AuthError } from "@/lib/api";
+import { apiFetch, apiOperation, AuthError } from "@/lib/api";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import {
   createTaskLocator,
@@ -284,15 +284,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     setActing(true);
     setError(null);
     try {
-      const res = await apiFetch("/api/daily", {
-        method: "POST",
-        body: JSON.stringify({ date }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const result = await apiOperation("createDaily", {}, { targetDate: date });
+      if (result.ok) {
         await fetchJournal();
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请刷新核对");
       } else {
-        setError(data.error ?? "Failed to create");
+        setError(result.error ?? "Failed to create");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
@@ -306,7 +304,6 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (!state?.content || !state.sha || !state.path || !state.tasks) return;
 
     const originalTask = state.tasks[index];
-    const oldTasks = state.tasks;
     const runningTask = focusSession
       ? locateTask(state.tasks, focusSession.timer.task)
       : undefined;
@@ -333,46 +330,23 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
           throw new Error("Failed to update task in file");
         }
 
-        const newTasks = parseTasks(updatedContent);
-
-        // PUT request
-        const res = await apiFetch("/api/daily", {
-          method: "PUT",
-          body: JSON.stringify({
-            path: state.path,
-            sha: freshState.sha,
-            content: updatedContent,
-          }),
-        });
-
-        const data = await res.json();
-
-        if (!data.ok) {
-          const err = new Error(data.error ?? "Failed to update") as Error & { status?: number };
-          err.status = res.status;
+        const result = await apiOperation(
+          "updateDaily",
+          { content: updatedContent },
+          { targetDate: date, baseRevision: freshState.sha },
+        );
+        if (!result.ok) {
+          const err = new Error(result.error ?? "Failed to update") as Error & { status?: number };
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
+            ? 409
+            : result.state === "pending_verification" ? 503 : 400;
           throw err;
         }
-
-        // Success - update state
-        setState({ ...state, content: updatedContent, sha: data.sha, tasks: newTasks });
-
-        // Archive linked inspirations that became completed
-        for (let i = 0; i < newTasks.length; i++) {
-          const oldDone = oldTasks[i]?.done;
-          const newDone = newTasks[i].done;
-          if (!oldDone && newDone && newTasks[i].sourceIdeaId) {
-            apiFetch("/api/github", {
-              method: "PUT",
-              body: JSON.stringify({
-                ideaId: newTasks[i].sourceIdeaId,
-                status: "completed",
-              }),
-            })
-              .then(() => {
-                window.dispatchEvent(new CustomEvent("inspiration:updated"));
-              })
-              .catch(() => {});
-          }
+        const content = String(result.result?.content ?? updatedContent);
+        const sha = String(result.result?.sha ?? freshState.sha);
+        setState({ ...state, content, sha, tasks: parseTasks(content) });
+        if (Array.isArray(result.result?.archivedIdeaIds) && result.result.archivedIdeaIds.length > 0) {
+          window.dispatchEvent(new CustomEvent("inspiration:updated"));
         }
       }, 2);
     } catch (err) {
@@ -409,28 +383,24 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         const taskLine = `- [ ] ${text}${prioritySuffix}`;
         const updatedContent = insertIntoDailySection(freshState.content, taskLine);
 
-        const res = await apiFetch("/api/daily", {
-          method: "PUT",
-          body: JSON.stringify({ path: state.path, sha: freshState.sha, content: updatedContent }),
-        });
-
-        const data = await res.json();
-
-        if (!data.ok) {
-          const err = new Error(data.error ?? "Failed to add task") as Error & { status?: number };
-          err.status = res.status;
+        const result = await apiOperation(
+          "updateDaily",
+          { content: updatedContent },
+          { targetDate: date, baseRevision: freshState.sha },
+        );
+        if (!result.ok) {
+          const err = new Error(result.error ?? "Failed to add task") as Error & { status?: number };
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
+            ? 409
+            : result.state === "pending_verification" ? 503 : 400;
           throw err;
         }
 
         setNewTask("");
-        setTaskPriority("p2"); // Reset to default
-        const newTasks = parseTasks(updatedContent);
-        setState({
-          ...state,
-          content: updatedContent,
-          sha: data.sha,
-          tasks: newTasks,
-        });
+        setTaskPriority("p2");
+        const content = String(result.result?.content ?? updatedContent);
+        const sha = String(result.result?.sha ?? freshState.sha);
+        setState({ ...state, content, sha, tasks: parseTasks(content) });
       }, 2);
     } catch (err) {
       if (!(err instanceof AuthError)) {
@@ -459,28 +429,24 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
         const updatedContent = insertSubtaskLine(freshState.content, freshParent, text);
 
-        const res = await apiFetch("/api/daily", {
-          method: "PUT",
-          body: JSON.stringify({ path: state.path, sha: freshState.sha, content: updatedContent }),
-        });
-
-        const data = await res.json();
-
-        if (!data.ok) {
-          const err = new Error(data.error ?? "Failed to add subtask") as Error & { status?: number };
-          err.status = res.status;
+        const result = await apiOperation(
+          "updateDaily",
+          { content: updatedContent },
+          { targetDate: date, baseRevision: freshState.sha },
+        );
+        if (!result.ok) {
+          const err = new Error(result.error ?? "Failed to add subtask") as Error & { status?: number };
+          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT"
+            ? 409
+            : result.state === "pending_verification" ? 503 : 400;
           throw err;
         }
 
         setAddSubFor(null);
         setSubText("");
-        const newTasks = parseTasks(updatedContent);
-        setState({
-          ...state,
-          content: updatedContent,
-          sha: data.sha,
-          tasks: newTasks,
-        });
+        const content = String(result.result?.content ?? updatedContent);
+        const sha = String(result.result?.sha ?? freshState.sha);
+        setState({ ...state, content, sha, tasks: parseTasks(content) });
       }, 2);
     } catch (err) {
       if (!(err instanceof AuthError)) {
@@ -535,23 +501,21 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     setError(null);
 
     try {
-      const res = await apiFetch("/api/daily", {
-        method: "DELETE",
-        retryOnNetworkError: false,
-        body: JSON.stringify({
-          date,
+      const result = await apiOperation(
+        "deleteTask",
+        {
           task: {
             lineNumber: task.lineNumber,
             text: task.text,
             indent: task.indent,
             parentText: parent?.text ?? null,
           },
-        }),
-      });
-      const data = await res.json();
+        },
+        { targetDate: date, baseRevision: state.sha },
+      );
 
-      if (!data.ok) {
-        setError(data.error ?? "删除任务失败");
+      if (!result.ok) {
+        setError(result.state === "pending_verification" ? "结果待确认，请刷新核对" : result.error ?? "删除任务失败");
         return;
       }
 
@@ -559,12 +523,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       setAddSubFor(null);
       setSubText("");
 
-      if (typeof data.content === "string") {
+      if (typeof result.result?.content === "string") {
+        const content = result.result.content;
         setState({
           ...state,
-          content: data.content,
-          sha: data.sha,
-          tasks: parseTasks(data.content),
+          content,
+          sha: String(result.result.sha ?? state.sha),
+          tasks: parseTasks(content),
         });
       } else {
         await fetchJournal();
@@ -665,43 +630,42 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     setError(null);
 
     try {
-      const res = await apiFetch("/api/daily", {
-        method: "PATCH",
-        body: JSON.stringify({
-          action: "saveFocusSession",
-          date: timer.date,
+      const result = await apiOperation(
+        "saveFocusSession",
+        {
           sessionId: timer.sessionId,
           sessions: sessions.map((session) => ({
             task: session.taskLocator,
             baseDurationSeconds: session.baseDurationSeconds,
             additionalSeconds: session.elapsedSeconds,
           })),
-        }),
-      });
-      const data = await res.json();
-      if (!data.ok) {
-        const err = new Error(data.error ?? "Failed to save focus session") as Error & {
+        },
+        { targetDate: timer.date, baseRevision: state.sha },
+      );
+      if (!result.ok) {
+        if (result.state === "pending_verification") {
+          setError("结果待确认，请刷新核对");
+          return false;
+        }
+        const err = new Error(result.error ?? "Failed to save focus session") as Error & {
           status?: number;
         };
-        err.status = res.status;
+        err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
         throw err;
       }
 
-      const updatedTasks = parseTasks(data.content);
+      const content = String(result.result?.content ?? state.content ?? "");
+      const sha = String(result.result?.sha ?? state.sha);
+      const path = String(result.result?.path ?? state.path);
       setState({
         ...state,
-        path: data.path,
-        content: data.content,
-        sha: data.sha,
-        tasks: updatedTasks,
+        path,
+        content,
+        sha,
+        tasks: parseTasks(content),
       });
       window.dispatchEvent(new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-        detail: {
-          date: timer.date,
-          path: data.path,
-          sha: data.sha,
-          content: data.content,
-        },
+        detail: { date: timer.date, path, sha, content },
       }));
       toast.success(`专注时长已保存 · ${formatSecondsToMdDuration(
         sessions.reduce((total, session) => total + session.elapsedSeconds, 0)

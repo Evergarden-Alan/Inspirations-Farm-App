@@ -7,7 +7,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { apiFetch, AuthError } from "@/lib/api";
+import { apiOperation, AuthError } from "@/lib/api";
 import { toast } from "@/components/app-shell/toast";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
 
@@ -68,12 +68,12 @@ export function CaptureFab() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await apiFetch("/api/github", {
-        method: "POST",
-        body: JSON.stringify({ content: text, priority, tags: tagList }),
+      const result = await apiOperation("createInspiration", {
+        content: text,
+        priority,
+        tags: tagList,
       });
-      const data = await res.json();
-      if (data.ok) {
+      if (result.ok) {
         setContent("");
         setPriority("p2");
         setTags("");
@@ -81,8 +81,10 @@ export function CaptureFab() {
         toast.success("已种下灵感 🌱");
         window.dispatchEvent(new CustomEvent("inspiration:updated"));
         router.refresh();
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请稍后刷新核对");
       } else {
-        setError(data.error ?? "Failed to create");
+        setError(result.error ?? "Failed to create");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");

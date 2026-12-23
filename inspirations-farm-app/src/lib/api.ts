@@ -1,10 +1,13 @@
 /**
  * Client-side fetch wrapper.
  * Uses the HttpOnly session cookie; on 401 clears page memory and performs
- * a full navigation to the public login page.
+ * a full navigation to the public login page. Only GET requests are retried
+ * automatically; mutations go through apiOperation with a stable operationId
+ * and are never replayed blindly.
  */
 
 import { clearAttachmentObjectUrls } from "./attachment-cache";
+import type { OperationKind } from "./operation-engine";
 import { captureError } from "./sentry";
 
 export class AuthError extends Error {
@@ -12,6 +15,25 @@ export class AuthError extends Error {
     super("Unauthorized");
     this.name = "AuthError";
   }
+}
+
+export interface OperationResponse {
+  ok: boolean;
+  state: "committed" | "noop" | "duplicate" | "pending_verification" | "error";
+  operationId?: string;
+  revision?: string;
+  commitOid?: string;
+  commitUrl?: string;
+  result?: Record<string, unknown>;
+  code?: string;
+  error?: string;
+}
+
+export interface OperationCallOptions {
+  operationId?: string;
+  targetDate?: string | null;
+  targetId?: string | null;
+  baseRevision?: string | null;
 }
 
 let redirectingToLogin = false;
@@ -31,8 +53,10 @@ interface ApiFetchOptions extends RequestInit {
 }
 
 export async function apiFetch(url: string, options: ApiFetchOptions = {}): Promise<Response> {
-  const { retryOnNetworkError = true, ...requestOptions } = options;
-  const maxRetries = retryOnNetworkError ? 2 : 0;
+  const { retryOnNetworkError, ...requestOptions } = options;
+  const method = (requestOptions.method ?? "GET").toUpperCase();
+  const shouldRetry = retryOnNetworkError ?? method === "GET";
+  const maxRetries = shouldRetry ? 2 : 0;
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -60,4 +84,57 @@ export async function apiFetch(url: string, options: ApiFetchOptions = {}): Prom
     }
   }
   throw lastError;
+}
+
+export async function apiOperation(
+  kind: OperationKind,
+  payload: unknown = {},
+  options: OperationCallOptions = {},
+): Promise<OperationResponse> {
+  const operationId = options.operationId ?? crypto.randomUUID();
+  try {
+    const res = await apiFetch("/api/operations", {
+      method: "POST",
+      retryOnNetworkError: false,
+      body: JSON.stringify({
+        operationId,
+        kind,
+        targetDate: options.targetDate ?? null,
+        targetId: options.targetId ?? null,
+        baseRevision: options.baseRevision ?? null,
+        payload,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as Partial<OperationResponse> | null;
+    if (!data) return { ok: false, state: "pending_verification", operationId, error: "结果待确认" };
+    return {
+      ok: data.ok === true,
+      state: data.state ?? (data.ok ? "committed" : "error"),
+      operationId: data.operationId ?? operationId,
+      revision: data.revision,
+      commitOid: data.commitOid,
+      commitUrl: data.commitUrl,
+      result: data.result,
+      code: data.code,
+      error: data.error,
+    };
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+    return { ok: false, state: "pending_verification", operationId, error: "结果待确认" };
+  }
+}
+
+export async function getOperationStatus(operationId: string): Promise<OperationResponse> {
+  const res = await apiFetch(`/api/operations/${encodeURIComponent(operationId)}`);
+  const data = (await res.json().catch(() => null)) as Partial<OperationResponse> | null;
+  if (!data) return { ok: false, state: "error", operationId, error: "核对失败" };
+  return {
+    ok: data.ok === true,
+    state: data.state ?? "error",
+    operationId,
+    revision: data.revision,
+    commitOid: data.commitOid,
+    commitUrl: data.commitUrl,
+    error: data.error,
+  };
 }

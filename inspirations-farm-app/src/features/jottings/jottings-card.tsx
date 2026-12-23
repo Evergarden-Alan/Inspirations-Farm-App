@@ -5,7 +5,7 @@ import { Clock, Check, ImagePlus, Lightbulb, Loader2, NotebookPen } from "lucide
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { apiFetch, AuthError } from "@/lib/api";
+import { apiFetch, apiOperation, AuthError } from "@/lib/api";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { parseDailyNotes, type DailyNote } from "@/lib/markdown-utils";
 import { compressImage } from "@/lib/image-compress";
@@ -38,8 +38,19 @@ function noteAnchor(notes: DailyNote[], index: number) {
   return { time: note.time, text, occurrence };
 }
 
+async function fileToBase64(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
 export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const [notes, setNotes] = useState<DailyNote[]>(() => initialNotes?.notes ?? []);
+  const [dailySha, setDailySha] = useState<string | null>(null);
   const [loading, setLoading] = useState(!initialNotes);
   const [noteText, setNoteText] = useState("");
   const [acting, setActing] = useState(false);
@@ -57,6 +68,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       const data = await res.json();
       if (data.ok) {
         setNotes(data.notes ?? []);
+        setDailySha(data.exists ? data.sha ?? null : null);
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
@@ -66,9 +78,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   }, [date]);
 
   useEffect(() => {
-    const initialFetchTimer = !initialNotes
-      ? setTimeout(() => void fetchNotes(), 0)
-      : undefined;
+    const initialFetchTimer = setTimeout(() => void fetchNotes(), 0);
 
     // Refresh when another component modifies the daily journal
     function handleDailyUpdate(event: Event) {
@@ -95,30 +105,27 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     setActing(true);
     setError(null);
     try {
-      const res = await apiFetch("/api/daily", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "addNote",
-          date,
-          content: text,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const result = await apiOperation(
+        "addNote",
+        { content: text },
+        { targetDate: date, baseRevision: dailySha },
+      );
+      if (result.ok) {
+        const content = String(result.result?.content ?? "");
+        const sha = String(result.result?.sha ?? "");
+        const path = String(result.result?.path ?? "");
         setNoteText("");
-        setNotes(parseDailyNotes(data.content));
+        setDailySha(sha || null);
+        setNotes(parseDailyNotes(content));
         window.dispatchEvent(
           new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-            detail: {
-              date,
-              path: data.path,
-              sha: data.sha,
-              content: data.content,
-            },
+            detail: { date, path, sha, content },
           })
         );
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请刷新核对");
       } else {
-        setError(data.error ?? "Failed to add note");
+        setError(result.error ?? "Failed to add note");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
@@ -134,54 +141,34 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       setUploadingKey(key);
       setError(null);
       try {
-        // 1) Smart client-side compression (≤1MB / GIF pass through).
         const uploadFile = await compressImage(file);
-
-        // 2) Upload to Assets/Sources (multipart, no network retry — a retry
-        //    could double-upload and leave orphan duplicates).
-        const form = new FormData();
-        form.append("file", uploadFile);
-        const uploadRes = await apiFetch("/api/attachment", {
-          method: "POST",
-          body: form,
-          retryOnNetworkError: false,
-        });
-        const uploadData = await uploadRes.json();
-        if (!uploadRes.ok || !uploadData.ok) {
-          throw new Error(uploadData.error ?? "图片上传失败");
-        }
-
-        // 3) Splice the embed line after the note (server anchors against
-        //    fresh content; 404 = the note changed under us).
-        const attachRes = await apiFetch("/api/daily", {
-          method: "POST",
-          body: JSON.stringify({
-            action: "attachImage",
-            date,
+        const imageBase64 = await fileToBase64(uploadFile);
+        const result = await apiOperation(
+          "attachImage",
+          {
             time: anchor.time,
             text: anchor.text,
             occurrence: anchor.occurrence,
-            filename: uploadData.filename,
-          }),
-        });
-        const attachData = await attachRes.json();
-        if (!attachRes.ok || !attachData.ok) {
-          // The upload itself succeeded — the file stays in Assets/Sources
-          // as a harmless orphan; only the note embed failed.
-          throw new Error(attachData.error ?? "附加到杂记失败");
-        }
-
-        setNotes(parseDailyNotes(attachData.content));
-        window.dispatchEvent(
-          new CustomEvent<DailyUpdatedDetail>("daily:updated", {
-            detail: {
-              date,
-              path: attachData.path,
-              sha: attachData.sha,
-              content: attachData.content,
-            },
-          })
+            imageBase64,
+          },
+          { targetDate: date, baseRevision: dailySha },
         );
+        if (result.ok) {
+          const content = String(result.result?.content ?? "");
+          const sha = String(result.result?.sha ?? "");
+          const path = String(result.result?.path ?? "");
+          setDailySha(sha || null);
+          setNotes(parseDailyNotes(content));
+          window.dispatchEvent(
+            new CustomEvent<DailyUpdatedDetail>("daily:updated", {
+              detail: { date, path, sha, content },
+            })
+          );
+        } else if (result.state === "pending_verification") {
+          setError("结果待确认，请刷新核对");
+        } else {
+          setError(result.error ?? "图片附加失败");
+        }
       } catch (err) {
         if (!(err instanceof AuthError)) {
           setError(err instanceof Error ? err.message : "图片上传失败");
@@ -190,7 +177,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         setUploadingKey(null);
       }
     },
-    [date]
+    [date, dailySha]
   );
 
   function handleInduct(index: number) {

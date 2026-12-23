@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { getSurvivalLabel, getSurvivalColor } from "@/lib/time";
-import { apiFetch, AuthError } from "@/lib/api";
+import { apiFetch, apiOperation, AuthError } from "@/lib/api";
 import { toast } from "@/components/app-shell/toast";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
@@ -141,20 +141,22 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setError(null);
 
     try {
-      const res = await apiFetch("/api/github", {
-        method: "POST",
-        body: JSON.stringify({ content: text, priority: newPriority, tags }),
+      const result = await apiOperation("createInspiration", {
+        content: text,
+        priority: newPriority,
+        tags,
       });
-      const data = await res.json();
-      if (data.ok) {
+      if (result.ok) {
         setContent("");
         setNewPriority("p2");
         setNewTags("");
         textareaRef.current?.focus();
         await fetchItems();
         router.refresh();
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请刷新核对");
       } else {
-        setError(data.error ?? "Failed to create");
+        setError(result.error ?? "Failed to create");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
@@ -168,20 +170,18 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setActionLoading(item.sha);
     setError(null);
     try {
-      const res = await apiFetch("/api/github", {
-        method: "PUT",
-        body: JSON.stringify({
-          path: item.path,
-          sha: item.sha,
-          status: "completed",
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const result = await apiOperation(
+        "setInspirationStatus",
+        { status: "completed" },
+        { targetId: item.id, baseRevision: item.sha },
+      );
+      if (result.ok) {
         setItems((prev) => prev.filter((i) => i.sha !== item.sha));
         toast.success("灵感已完成 ✓");
+      } else if (result.state === "pending_verification") {
+        toast.error("结果待确认，请刷新核对");
       } else {
-        toast.error(data.error ?? "Failed to update");
+        toast.error(result.error ?? "Failed to update");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) toast.error("Network error");
@@ -198,12 +198,14 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   async function execDelete(item: Inspiration) {
     try {
-      const res = await apiFetch("/api/github", {
-        method: "DELETE",
-        body: JSON.stringify({ path: item.path, sha: item.sha }),
-      });
-      const data = await res.json();
-      if (!data.ok) setError(data.error ?? "Failed to delete");
+      const result = await apiOperation(
+        "deleteInspiration",
+        {},
+        { targetId: item.id, baseRevision: item.sha },
+      );
+      if (!result.ok && result.state !== "pending_verification") {
+        setError(result.error ?? "Failed to delete");
+      }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
       // Re-add on failure
@@ -271,25 +273,25 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setPushingId(item.id);
     setError(null);
     try {
-      const res = await apiFetch("/api/daily", {
-        method: "POST",
-        body: JSON.stringify({
-          ideaId: item.id,
-          ideaTitle: item.title,
-          date: getLogicalBeijingDateString(),
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const date = getLogicalBeijingDateString();
+      const dailyRes = await apiFetch(`/api/daily?date=${date}`);
+      const dailyData = await dailyRes.json();
+      const baseRevision = dailyData.exists ? dailyData.sha : null;
+      const result = await apiOperation(
+        "pushIdeaToDaily",
+        { ideaId: item.id },
+        { targetDate: date, baseRevision },
+      );
+      if (result.ok) {
         toast.success("已推送到今日日程 ✓");
         window.dispatchEvent(new CustomEvent("daily:updated"));
         router.refresh();
+      } else if (result.code === "DUPLICATE_IDEA") {
+        toast.info("此灵感已在今日日程中");
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请刷新核对");
       } else {
-        if (data.duplicate) {
-          toast.info("此灵感已在今日日程中");
-        } else {
-          setError(data.error ?? "Failed to push");
-        }
+        setError(result.error ?? "Failed to push");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
@@ -307,36 +309,33 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setError(null);
 
     try {
-      const res = await apiFetch("/api/github", {
-        method: "PATCH",
-        body: JSON.stringify({
-          path: item.path,
-          content: text,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const result = await apiOperation(
+        "appendInspirationPatch",
+        { content: text },
+        { targetId: item.id, baseRevision: item.sha },
+      );
+      if (result.ok && result.state !== "noop") {
         setAppendText("");
         setAppendingId(null);
-
-        // Optimistic update: apply the server-returned patch immediately
-        // (avoids GitHub eventual-consistency lag from a re-fetch)
-        if (data.patch) {
+        const patch = result.result?.patch as { time: string; content: string } | undefined;
+        const sha = String(result.result?.sha ?? item.sha);
+        if (patch) {
           setItems((prev) =>
             prev.map((i) =>
               i.path === item.path
-                ? {
-                    ...i,
-                    patches: [...(i.patches || []), data.patch],
-                    sha: data.sha,
-                  }
+                ? { ...i, patches: [...(i.patches || []), patch], sha }
                 : i
             )
           );
         }
         router.refresh();
+      } else if (result.ok) {
+        setAppendText("");
+        setAppendingId(null);
+      } else if (result.state === "pending_verification") {
+        setError("结果待确认，请刷新核对");
       } else {
-        setError(data.error ?? "Failed to append patch");
+        setError(result.error ?? "Failed to append patch");
       }
     } catch (err) {
       if (!(err instanceof AuthError)) setError("Network error");
