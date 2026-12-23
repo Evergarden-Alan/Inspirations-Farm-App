@@ -9,13 +9,10 @@ import {
   appendInspirationPatch,
   syncIdeasState,
 } from "@/lib/github";
-import { validatePin } from "@/lib/auth";
+import { guardApi } from "@/lib/auth";
 import { getBeijingTimestamp } from "@/lib/beijing-time";
 import { GitHubApiError } from "@/lib/github-client";
 
-function deny() {
-  return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
-}
 
 /** Map a thrown error to this route's HTTP response by error type, not by
  *  string-matching the message. GitHub 4xx statuses pass through (e.g. 404
@@ -38,8 +35,9 @@ function githubErrorResponse(err: unknown) {
  * GET /api/github
  * Lists all active inspiration files with content and parsed metadata.
  */
-export async function GET(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function GET(request: NextRequest) {
+  const denied = guardApi(request);
+  if (denied) return denied;
   try {
     const items = await listInspirationsWithContent();
     return Response.json({ ok: true, items });
@@ -53,10 +51,11 @@ export async function GET(req: NextRequest) {
  * Creates a new timestamp-named .md file under Inspirations/.
  * Body: { content: string, priority?: string, tags?: string[] }
  */
-export async function POST(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function POST(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const body = await req.json();
+    const body = await request.json();
 
     // ── Sync ideas state (Obsidian reconciliation) ──────
     if (body.action === "syncIdeas") {
@@ -124,10 +123,11 @@ export async function POST(req: NextRequest) {
  * Deletes a file from the Inspirations/ directory.
  * Body: { path: string, sha: string }
  */
-export async function DELETE(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function DELETE(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const { path, sha } = await req.json();
+    const { path, sha } = await request.json();
 
     if (!path || !sha) {
       return Response.json(
@@ -151,10 +151,11 @@ export async function DELETE(req: NextRequest) {
  * Body (direct):  { path: string, sha: string, status: string }
  * Body (archive): { ideaId: string, status: "completed" }
  */
-export async function PUT(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function PUT(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const body = await req.json();
+    const body = await request.json();
 
     // Archive by ideaId
     if (body.ideaId) {
@@ -186,10 +187,11 @@ export async function PUT(req: NextRequest) {
  * Appends a timestamped patch to an inspiration file's ## 追加记录 section.
  * Body: { path: string, content: string }
  */
-export async function PATCH(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function PATCH(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const body = await req.json();
+    const body = await request.json();
     const { path, content } = body;
 
     if (!path || typeof path !== "string") {

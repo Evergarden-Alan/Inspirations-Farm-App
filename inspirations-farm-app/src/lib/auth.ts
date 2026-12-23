@@ -37,11 +37,6 @@ export function requireApiAuth(request: NextRequest): boolean {
   return verifyToken(request.cookies.get(SESSION_COOKIE_NAME)?.value) !== null;
 }
 
-/** Temporary compatibility shim for legacy routes; removed in Task 6. */
-export function validatePin(request: NextRequest): boolean {
-  return requireApiAuth(request);
-}
-
 function expectedOrigin(request: NextRequest): string {
   const configured = process.env.APP_ORIGIN?.replace(/\/+$/, "");
   if (configured) return configured;

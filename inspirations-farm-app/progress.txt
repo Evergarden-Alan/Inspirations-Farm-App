@@ -5,12 +5,13 @@ Done
 - S1 Task 3: Next.js auth integration, headers and env docs
 - S1 Task 4: public login page, unlock and logout routes
 - S1 Task 5: workspace page auth and read-only GET loaders
+- S1 Task 6: existing API guards and private no-store responses
 
 Doing
-- S1 auth and cache implementation (Task 6 next)
+- S1 auth and cache implementation (Task 7 next)
 
 Next
-- S1 Tasks 6-10, then write and review phase-2-implementation-plan.md
+- S1 Tasks 7-10, then write and review phase-2-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence

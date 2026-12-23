@@ -12,12 +12,9 @@ import {
   readLimitedBody,
   sniffImageType,
 } from "@/lib/attachments";
-import { validatePin } from "@/lib/auth";
+import { guardApi } from "@/lib/auth";
 import { GitHubApiError, createBinaryFile, getRawFile } from "@/lib/github";
 
-function deny() {
-  return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
-}
 
 /** Max filename-collision retries (`-2` … `-5` suffixes) on a 422. */
 const MAX_NAME_RETRIES = 5;
@@ -33,12 +30,13 @@ const MAX_NAME_RETRIES = 5;
  *
  * Responds { ok, filename, path, size }.
  */
-export async function POST(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function POST(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
 
   let bytes: Uint8Array;
   try {
-    bytes = await readLimitedBody(req, MAX_BODY_BYTES);
+    bytes = await readLimitedBody(request, MAX_BODY_BYTES);
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
       return Response.json({ ok: false, error: "文件过大（上限约 4MB）" }, { status: err.status });
@@ -51,9 +49,9 @@ export async function POST(req: NextRequest) {
     // would stream uncapped). Only the content-type header is needed.
     // readLimitedBody returns an exact-size array, so its underlying buffer
     // is the whole body.
-    const form = await new Request(req.url, {
+    const form = await new Request(request.url, {
       method: "POST",
-      headers: { "content-type": req.headers.get("content-type") ?? "" },
+      headers: { "content-type": request.headers.get("content-type") ?? "" },
       body: bytes.buffer as ArrayBuffer,
     }).formData();
     const file = form.get("file");
@@ -109,14 +107,14 @@ export async function POST(req: NextRequest) {
 
 /**
  * GET /api/attachment?file=<bare filename> — proxy image bytes from the
- * private repo. The browser can't attach the x-app-pin header to <img src>,
- * so the client fetches this via apiFetch (header auth) and renders the bytes
- * as an object URL. Serves only files inside ATTACHMENTS_DIR.
+ * private repo. The browser sends the HttpOnly session cookie via apiFetch
+ * and renders the bytes as an object URL. Serves only files inside ATTACHMENTS_DIR.
  */
-export async function GET(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function GET(request: NextRequest) {
+  const denied = guardApi(request);
+  if (denied) return denied;
 
-  const file = req.nextUrl.searchParams.get("file");
+  const file = request.nextUrl.searchParams.get("file");
   if (!file || !isSafeAttachmentFilename(file)) {
     return Response.json({ ok: false, error: "Invalid file" }, { status: 400 });
   }
@@ -127,7 +125,7 @@ export async function GET(req: NextRequest) {
     return new Response(buffer, {
       headers: {
         "Content-Type": MIME_BY_EXT[ext] ?? "application/octet-stream",
-        "Cache-Control": "private, max-age=86400",
+        "Cache-Control": "private, no-store",
       },
     });
   } catch (err: unknown) {

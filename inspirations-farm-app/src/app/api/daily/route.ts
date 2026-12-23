@@ -16,7 +16,7 @@ import {
   type DailyTaskLocator,
 } from "@/lib/github";
 import { isSafeAttachmentFilename } from "@/lib/attachments";
-import { validatePin } from "@/lib/auth";
+import { guardApi } from "@/lib/auth";
 import { getBeijingDateTimeString } from "@/lib/beijing-time";
 import { deleteTaskSubtreeAtLine } from "@/lib/cascade";
 import {
@@ -25,9 +25,6 @@ import {
   type FocusDurationWrite,
 } from "@/lib/focus-session";
 
-function deny() {
-  return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
-}
 
 function isDailyTaskLocator(value: unknown): value is DailyTaskLocator {
   if (!value || typeof value !== "object") return false;
@@ -50,10 +47,11 @@ function isDurationSeconds(value: unknown): value is number {
  * GET /api/daily?date=YYYY-MM-DD
  * Returns the daily journal for the given date, or { exists: false }.
  */
-export async function GET(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function GET(request: NextRequest) {
+  const denied = guardApi(request);
+  if (denied) return denied;
   try {
-    const date = req.nextUrl.searchParams.get("date");
+    const date = request.nextUrl.searchParams.get("date");
     if (!date) {
       return Response.json(
         { ok: false, error: "Missing 'date' query parameter" },
@@ -74,10 +72,11 @@ export async function GET(req: NextRequest) {
  *   { date } — creates a new daily journal file
  *   { ideaId, ideaTitle, date } — pushes an inspiration into today's journal
  */
-export async function POST(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function POST(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const body = await req.json();
+    const body = await request.json();
 
     // ── Add daily note ────────────────────────────
     if (body.action === "addNote") {
@@ -221,10 +220,11 @@ export async function POST(req: NextRequest) {
  * PUT /api/daily
  * Updates the content of a daily journal file (e.g. toggling tasks).
  */
-export async function PUT(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function PUT(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
   try {
-    const { path, sha, content } = await req.json();
+    const { path, sha, content } = await request.json();
 
     if (!path || !sha || content === undefined) {
       return Response.json(
@@ -247,11 +247,12 @@ export async function PUT(req: NextRequest) {
  * PATCH /api/daily
  * Atomically applies every duration from one completed focus session.
  */
-export async function PATCH(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function PATCH(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
 
   try {
-    const body: unknown = await req.json();
+    const body: unknown = await request.json();
     if (!body || typeof body !== "object") {
       return Response.json({ ok: false, error: "Invalid request body" }, { status: 400 });
     }
@@ -328,11 +329,12 @@ export async function PATCH(req: NextRequest) {
  * DELETE /api/daily
  * Deletes one task and its nested subtasks from today's journal.
  */
-export async function DELETE(req: NextRequest) {
-  if (!validatePin(req)) return deny();
+export async function DELETE(request: NextRequest) {
+  const denied = guardApi(request, { mutation: true });
+  if (denied) return denied;
 
   try {
-    const { date, task } = (await req.json()) as {
+    const { date, task } = (await request.json()) as {
       date?: string;
       task?: Partial<DailyTaskLocator>;
     };
