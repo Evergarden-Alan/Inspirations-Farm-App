@@ -18,6 +18,13 @@ export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 export const PASSTHROUGH_BYTES = 1024 * 1024;
 export const MAX_DIMENSION = 2000;
 
+export function resolveEncodedFormat(
+  blobType: string,
+  fallback: "jpg" | "webp" = "jpg"
+): "jpg" | "webp" {
+  return blobType === "image/webp" ? "webp" : fallback;
+}
+
 export type CompressPlan =
   | { mode: "passthrough"; reason?: undefined }
   | { mode: "compress"; reason?: undefined }
@@ -140,13 +147,17 @@ export async function compressImage(file: File): Promise<File> {
   // Preserve transparency with WebP when present; otherwise JPEG (smaller,
   // universally renderable). WebP unsupported → JPEG with white matte.
   let blob: Blob | null = null;
-  let ext = "jpg";
+  let ext: "jpg" | "webp" = "jpg";
   if (hasAlphaData(canvas)) {
-    blob = await canvasToBlob(canvas, "image/webp", 0.85);
-    if (blob) ext = "webp";
+    const webp = await canvasToBlob(canvas, "image/webp", 0.85);
+    if (webp && webp.type === "image/webp" && resolveEncodedFormat(webp.type) === "webp") {
+      blob = webp;
+      ext = "webp";
+    }
   }
   if (!blob) {
     blob = await flattenToJpeg(canvas, 0.85);
+    ext = resolveEncodedFormat(blob?.type ?? "", "jpg");
   }
 
   // Pathological case (huge noisy screenshot): step quality down once, then

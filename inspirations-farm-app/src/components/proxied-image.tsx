@@ -42,25 +42,33 @@ export function ProxiedImage({ src, alt = "" }: ProxiedImageProps) {
   // types); anything that isn't the attachment route's string URL renders
   // natively below.
   const url = typeof src === "string" ? src : undefined;
-  const [objectUrl, setObjectUrl] = useState<string | null>(() =>
-    url && url.startsWith(ATTACHMENT_SRC_PREFIX) ? getCachedObjectUrl(url) : null
-  );
-  const [failed, setFailed] = useState(false);
+  const initialObjectUrl = () =>
+    url && url.startsWith(ATTACHMENT_SRC_PREFIX) ? getCachedObjectUrl(url) ?? null : null;
+  const [loaded, setLoaded] = useState(() => ({
+    url: url ?? "",
+    objectUrl: initialObjectUrl(),
+    failed: false,
+  }));
+  const current = loaded.url === url
+    ? loaded
+    : { url: url ?? "", objectUrl: initialObjectUrl(), failed: false };
+  const objectUrl = current.objectUrl;
+  const failed = current.failed;
 
   useEffect(() => {
     if (!url || !url.startsWith(ATTACHMENT_SRC_PREFIX)) return;
 
     let cancelled = false;
-    // State updates happen in the async callbacks only (never synchronously
-    // in the effect body); a cache hit resolves on the microtask queue.
     loadObjectUrl(url).then(
-      (loaded) => {
-        if (!cancelled) setObjectUrl(loaded);
+      (nextUrl) => {
+        if (!cancelled) setLoaded({ url, objectUrl: nextUrl, failed: false });
       },
       (err) => {
         // AuthError already triggered a full navigation to /login; anything
         // else is a missing/broken image — show the muted fallback row.
-        if (!cancelled && !(err instanceof AuthError)) setFailed(true);
+        if (!cancelled && !(err instanceof AuthError)) {
+          setLoaded({ url, objectUrl: null, failed: true });
+        }
       }
     );
     return () => {
