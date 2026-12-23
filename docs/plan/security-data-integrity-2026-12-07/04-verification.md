@@ -433,3 +433,37 @@ V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s1-verification
 **Phase 2: passed**
 
 V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s2-verification.md`。
+
+## 17. Phase 3 验证记录（2026-12-24）
+
+- 环境：Node `v26.15.1`；Next.js `16.5.0`；分支 `fix/security-data-s3`；隔离测试仓库 `inspirations-farm-test-vault`；E2E 使用生产构建 `next build && next start`、mock Upstash `3101`、录制代理 `3102`；Chromium `159.0.8154.6`；无真实 vault 读写。
+- Pre-flight Rollover ID sample：passed。独立复核结果：`python3 -B -m unittest discover -s ops/hermes -v` 16/16；`rollover-preflight.mjs create candidate-create.md` 与 `merge candidate-merge.md` 通过；`hermes-create.md` / `hermes-merge.md` 负样本均按预期 exit 1；`rollover-fixtures.test.mjs` 6/6；候选产物 SHA-256 `31bdef35…`、`2ab46185…` 与交接记录一致；`ops/hermes/farm_rollover.py` SHA-256 `ae03fe87…` 与记录一致。仅证明已部署脚本的隔离重放，生产 07:30 实际调度/推送/投递仍为 not-run。
+- V05：
+  - 逻辑日纯函数 03:59/04:01 边界与 E2E 时钟推进显示「新的一天已开始」、未点击前 viewDate 不变、点击后切换：passed（`tests/logical-day.test.mjs`、`tests/e2e/logical-day.spec.ts`）
+  - 持久任务 ID 解析、重复 ID 拒绝、严格 locator 拒绝同名兄弟误写、服务端 `addTask/addSubtask/setTaskDone` 同 commit 补 ID：passed（`tests/task-identity.test.mjs`、`tests/task-operations.test.mjs`、`tests/e2e/tasks.spec.ts`）
+  - 专注 v3 迁移严格匹配、零秒不写、跨标签 ownership 纯函数与契约、跨日继续/保存/丢弃 UI：passed（`tests/focus-migration.test.mjs`、`tests/focus-tab-owner.test.mjs`、`tests/focus-tab-contract.test.mjs`）；真实多浏览器标签交互未单独运行：not-run
+  - 外部 rollover 样例：passed（见上；生产实际 07:30 调度 not-run）
+- V06：
+  - 删除含围栏代码任务完整删除：passed（`tests/cascade.test.mjs`）
+  - 混合 Tab/空格缩进插入子任务：passed（`tests/cascade.test.mjs`）
+  - 删除最后 child 后祖先重算及级联祖先：passed（`tests/cascade.test.mjs`）
+  - 空白杂记拒绝、summary 后创建杂记、任意长度反引号 code span、括号文件名 URL 编码、代码块标题排除、`2026-02-30` 拒绝：passed（`tests/markdown-fixes.test.mjs`、`tests/time.test.mjs`、`tests/markdown-utils.test.mjs`）
+- V07：
+  - 请求代次忽略旧响应、带 sourceId 事件、jottings 草稿/每日草稿隔离、灵感按 ideaId 草稿：passed（`tests/request-generation.test.mjs`、`tests/date-drafts.test.mjs`、`tests/client-operations-contract.test.mjs`）
+  - 归档恢复与永久删除二次确认、失败/待核对保留条目：passed（`tests/inspiration-archive-contract.test.mjs`）
+  - ProxiedImage URL 变化重置、WebP 仅接受真实 `image/webp` blob：passed（`tests/media-client-contract.test.mjs`）
+- 命令结果：
+  - `npm --prefix inspirations-farm-app test`：184/184 pass
+  - `npm --prefix inspirations-farm-app run typecheck`：退出 0
+  - `npm --prefix inspirations-farm-app run lint`：退出 0
+  - `npm --prefix inspirations-farm-app run build`：成功
+  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `73562c70b28bf788257d0c4da69ab60b6807171a`
+  - `npm --prefix inspirations-farm-app run test:operations`：passed；commit `db792afaaf0634b62ff7aab1d2fe84a59f687869`，multiFileCommitOid `cac36e8ed635485b34001a9bc2d410eaf921d546`，conflictMapped `true`
+  - `npm --prefix inspirations-farm-app run test:task-operations`：passed；parentTaskId `3a56c5c9-3359-405e-b2bf-d2480b69655e`，childTaskId `0f9661e5-5f5a-403e-8b46-cb0aa949f5f5`，duplicateCommitOid `61f304039e6d8645a253364de969fd7ae36f7460`，finalCommitOid `65959f8938db03ed3189abc5301ded4126775f58`
+  - `npm --prefix inspirations-farm-app run test:e2e`：10 passed（auth 4、logical-day 1、operations 2、render 1、sw-cache 1、tasks 1）
+- 未运行项与剩余风险：真实 Vercel 部署/WAF/Upstash/生产 Node 复核；外部 Hermes 07:30 生产实际运行；真实多标签浏览器交互与真实设备；S4 规模/文档/CI；完整 CSP。E2E tasks 对 GitHub 提交后 REST 读一致性使用有界轮询等待，未改变产品读缓存策略。
+- 回退说明：保留原任务 ID、草稿、未保存专注与 pending 清单；不删除 vault 历史；不改写任务 ID；恢复旧版本时维持受控只读或暂停写入，不恢复旧 Contents 写路径。
+
+**Phase 3: passed（受上述 not-run 与后续 S4 门禁限制）**
+
+V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-24-s3-verification.md`。

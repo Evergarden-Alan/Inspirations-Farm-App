@@ -14,7 +14,8 @@
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --import ./tests/register-hooks.mjs --test tests/*.test.mjs",
     "test:github": "node tests/github-graphql-smoke.mjs",
     "test:e2e": "playwright test",
-    "test:operations": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --import ./tests/register-hooks.mjs tests/operations-smoke.mjs"
+    "test:operations": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --import ./tests/register-hooks.mjs tests/operations-smoke.mjs",
+    "test:task-operations": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --import ./tests/register-hooks.mjs tests/task-operations-smoke.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

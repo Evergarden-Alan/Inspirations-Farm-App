@@ -3,14 +3,14 @@ Done
 - S1 server sessions, login rate limiting, read-only GET and static-only service worker
 - S2 unified GraphQL atomic writes, operationId receipts, resource boundaries and legacy write removal
 - S2 Task 10 test-vault integration, production-mode E2E and phase 2 verification records
-- S3 Task 1–4 logical day controller, task IDs/strict locators, cascade and Markdown/date fixes
-- Rollover ID sample: passed (external Hermes script isolated replay verified 2026-12-23; production next run not verified)
+- S3 Task 1–12 logical day controller, persistent task IDs, task operations, focus migration/tabs, request gates/events/drafts, archive UI, media fixes and E2E/verification
+- Rollover ID sample: passed (external Hermes script isolated replay verified 2026-12-23; production 07:30 run not verified)
 
 Doing
-- S3 Task 5–12 implementation
+- Phase 3 review only
 
 Next
-- Complete S3 task operations, focus/client state fixes, E2E and Phase 3 verification record
+- Review Phase 3 verification and plan Phase 4 (bounded reads, documentation, CI, final verification)
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence
