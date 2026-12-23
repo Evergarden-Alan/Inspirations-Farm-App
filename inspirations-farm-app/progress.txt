@@ -3,12 +3,13 @@ Done
 - S1 server sessions, login rate limiting, read-only GET and static-only service worker
 - S2 Task 1: write contract, validation, paths and structured YAML content
 - S2 Task 2: GraphQL snapshot, blob OID verification and atomic commit layer
+- S2 Task 3: idempotent operation engine with HEAD retry and pending verification
 
 Doing
-- S2 atomic GraphQL writes implementation (Task 3 next)
+- S2 daily operation definitions (Task 4 next)
 
 Next
-- S2 Tasks 3-10, then write and review phase-3-implementation-plan.md
+- S2 Tasks 4-10, then write and review phase-3-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence
