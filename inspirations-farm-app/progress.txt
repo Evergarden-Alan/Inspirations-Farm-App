@@ -2,12 +2,13 @@ Done
 - S0 security foundation baseline
 - S1 Task 1: signed session, PIN and returnTo core
 - S1 Task 2: persistent login rate limiter and mock Upstash store
+- S1 Task 3: Next.js auth integration, headers and env docs
 
 Doing
-- S1 auth and cache implementation (Task 3 next)
+- S1 auth and cache implementation (Task 4 next)
 
 Next
-- S1 Tasks 3-10, then write and review phase-2-implementation-plan.md
+- S1 Tasks 4-10, then write and review phase-2-implementation-plan.md
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence
