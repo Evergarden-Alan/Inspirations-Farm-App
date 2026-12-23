@@ -24,12 +24,9 @@ import {
 } from "@/lib/content-events";
 import {
   createTaskLocator,
-  insertSubtaskLine,
-  insertIntoDailySection,
   locateTask,
   parseTasks,
 } from "@/lib/github";
-import { cascadeToggleAtLine } from "@/lib/cascade";
 import type { DailyTask } from "@/lib/github";
 import {
   clearFocusTimerState,
@@ -256,53 +253,6 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     return false;
   }
 
-  /** Refetch latest daily content for retry */
-  async function refetchDaily(): Promise<{ content: string; sha: string; tasks: DailyTask[] }> {
-    const res = await apiFetch(`/api/daily?date=${date}`);
-    const data = await res.json();
-
-    if (!data.ok || !data.exists) {
-      throw new Error("Failed to fetch latest daily");
-    }
-
-    return {
-      content: data.content,
-      sha: data.sha,
-      tasks: data.tasks ?? [],
-    };
-  }
-
-  /** Retry wrapper for client-side operations that may conflict */
-  async function withClientRetry<T>(
-    operation: (freshState: { content: string; sha: string; tasks: DailyTask[] }) => Promise<T>,
-    maxRetries = 2
-  ): Promise<T> {
-    let lastError: unknown;
-
-    for (let attempt = 0; attempt < maxRetries; attempt++) {
-      try {
-        // First attempt uses current state, retries refetch
-        const freshState =
-          attempt === 0
-            ? { content: state!.content!, sha: state!.sha!, tasks: state!.tasks! }
-            : await refetchDaily();
-
-        return await operation(freshState);
-      } catch (err) {
-        lastError = err;
-
-        // Retry on 409 if attempts remain
-        if (isConflictError(err) && attempt < maxRetries - 1) {
-          continue;
-        }
-
-        throw err;
-      }
-    }
-
-    throw lastError;
-  }
-
   // ── Fetch ───────────────────────────────────────────
   const fetchJournal = useCallback(async () => {
     const token = gateRef.current.begin();
@@ -402,7 +352,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     }
   }
 
-  // ── Toggle with parent-child cascade ────────────────
+  // ── Toggle with target-value server operation ───────
   async function handleToggle(index: number) {
     if (pendingOperationId || !state?.content || !state.sha || !state.path || !state.tasks) return;
 
@@ -416,49 +366,37 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       return;
     }
 
+    const locator = createTaskLocator(originalTask, state.tasks);
     setActing(true);
     setError(null);
 
     try {
-      await withClientRetry(async (freshState) => {
-        // Re-locate the task (line number may have changed)
-        const freshTasks = freshState.tasks;
-        const taskToToggle =
-          freshTasks.find((t) => t.text === originalTask.text && t.indent === originalTask.indent) ||
-          freshTasks[index]; // fallback to same index
-
-        // Perform toggle
-        const updatedContent = cascadeToggleAtLine(freshState.content, taskToToggle.lineNumber);
-        if (updatedContent === freshState.content) {
-          throw new Error("Failed to update task in file");
-        }
-
-        const result = await apiOperation(
-          "updateDaily",
-          { content: updatedContent },
-          { targetDate: date, baseRevision: freshState.sha },
-        );
-        if (!result.ok && result.state === "pending_verification") {
-          markPending(result.operationId);
-          return;
-        }
-        if (!result.ok) {
-          const err = new Error(result.error ?? "Failed to update") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
-          throw err;
-        }
-        const content = String(result.result?.content ?? updatedContent);
-        const sha = String(result.result?.sha ?? freshState.sha);
-        const path = String(result.result?.path ?? state.path);
-        publishDaily(content, sha, path);
-        if (Array.isArray(result.result?.archivedIdeaIds) && result.result.archivedIdeaIds.length > 0) {
-          window.dispatchEvent(new CustomEvent<InspirationUpdatedDetail>(INSPIRATION_UPDATED_EVENT, { detail: { sourceId } }));
-        }
-      }, 2);
-    } catch (err) {
-      if (!(err instanceof AuthError)) {
-        setError(isConflictError(err) ? "操作冲突，请刷新重试" : "Network error");
+      const result = await apiOperation(
+        "setTaskDone",
+        { task: locator, done: !originalTask.done },
+        { targetDate: date, baseRevision: state.sha },
+      );
+      if (!result.ok && result.state === "pending_verification") {
+        markPending(result.operationId);
+        return;
       }
+      if (!result.ok) {
+        const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
+        setError(conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to update");
+        if (conflict) await fetchJournal();
+        return;
+      }
+      const content = String(result.result?.content ?? state.content);
+      const sha = String(result.result?.sha ?? state.sha);
+      const path = String(result.result?.path ?? state.path);
+      publishDaily(content, sha, path);
+      if (Array.isArray(result.result?.archivedIdeaIds) && result.result.archivedIdeaIds.length > 0) {
+        window.dispatchEvent(
+          new CustomEvent<InspirationUpdatedDetail>(INSPIRATION_UPDATED_EVENT, { detail: { sourceId } })
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("Network error");
     } finally {
       setActing(false);
     }
@@ -467,54 +405,35 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   // ── Add top-level task ──────────────────────────────
   async function handleAddTask() {
     const text = newTask.trim();
-    if (pendingOperationId || !text || !state?.content || !state.sha || !state.path) return;
+    if (pendingOperationId || !text || !state?.sha || !state.path) return;
 
     setActing(true);
     setError(null);
 
     try {
-      await withClientRetry(async (freshState) => {
-        // Check if task already exists (avoid duplicates on retry)
-        const freshTasks = freshState.tasks;
-        const alreadyExists = freshTasks.some((t) => t.text === text || t.text === `${text} #${taskPriority}`);
-        if (alreadyExists) {
-          // Task already added, treat as success
-          setNewTask("");
-          setTaskPriority("p2");
-          return;
-        }
-
-        // Construct task line with priority
-        const prioritySuffix = taskPriority !== "p2" ? ` #${taskPriority}` : "";
-        const taskLine = `- [ ] ${text}${prioritySuffix}`;
-        const updatedContent = insertIntoDailySection(freshState.content, taskLine);
-
-        const result = await apiOperation(
-          "updateDaily",
-          { content: updatedContent },
-          { targetDate: date, baseRevision: freshState.sha },
-        );
-        if (!result.ok && result.state === "pending_verification") {
-          markPending(result.operationId);
-          return;
-        }
-        if (!result.ok) {
-          const err = new Error(result.error ?? "Failed to add task") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
-          throw err;
-        }
-
-        setNewTask("");
-        setTaskPriority("p2");
-        const content = String(result.result?.content ?? updatedContent);
-        const sha = String(result.result?.sha ?? freshState.sha);
-        const path = String(result.result?.path ?? state.path);
-        publishDaily(content, sha, path);
-      }, 2);
-    } catch (err) {
-      if (!(err instanceof AuthError)) {
-        setError(isConflictError(err) ? "操作冲突，请刷新重试" : "Network error");
+      const result = await apiOperation(
+        "addTask",
+        { text, priority: taskPriority },
+        { targetDate: date, baseRevision: state.sha },
+      );
+      if (!result.ok && result.state === "pending_verification") {
+        markPending(result.operationId);
+        return;
       }
+      if (!result.ok) {
+        const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
+        setError(conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to add task");
+        if (conflict) await fetchJournal();
+        return;
+      }
+      setNewTask("");
+      setTaskPriority("p2");
+      const content = String(result.result?.content ?? state.content ?? "");
+      const sha = String(result.result?.sha ?? state.sha);
+      const path = String(result.result?.path ?? state.path);
+      publishDaily(content, sha, path);
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("Network error");
     } finally {
       setActing(false);
     }
@@ -523,47 +442,36 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   // ── Add sub-task ────────────────────────────────────
   async function handleAddSub(parentTask: DailyTask) {
     const text = subText.trim();
-    if (pendingOperationId || !text || !state?.content || !state.sha || !state.path) return;
+    if (pendingOperationId || !text || !state?.sha || !state.path || !state.tasks) return;
 
+    const parentLocator = createTaskLocator(parentTask, state.tasks);
     setActing(true);
     setError(null);
 
     try {
-      await withClientRetry(async (freshState) => {
-        // Re-locate the parent task (line number may have changed)
-        const freshTasks = freshState.tasks;
-        const freshParent =
-          freshTasks.find((t) => t.text === parentTask.text && t.indent === parentTask.indent) ||
-          parentTask; // fallback
-
-        const updatedContent = insertSubtaskLine(freshState.content, freshParent, text);
-
-        const result = await apiOperation(
-          "updateDaily",
-          { content: updatedContent },
-          { targetDate: date, baseRevision: freshState.sha },
-        );
-        if (!result.ok && result.state === "pending_verification") {
-          markPending(result.operationId);
-          return;
-        }
-        if (!result.ok) {
-          const err = new Error(result.error ?? "Failed to add subtask") as Error & { status?: number };
-          err.status = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT" ? 409 : 400;
-          throw err;
-        }
-
-        setAddSubFor(null);
-        setSubText("");
-        const content = String(result.result?.content ?? updatedContent);
-        const sha = String(result.result?.sha ?? freshState.sha);
-        const path = String(result.result?.path ?? state.path);
-        publishDaily(content, sha, path);
-      }, 2);
-    } catch (err) {
-      if (!(err instanceof AuthError)) {
-        setError(isConflictError(err) ? "操作冲突，请刷新重试" : "Network error");
+      const result = await apiOperation(
+        "addSubtask",
+        { parent: parentLocator, text },
+        { targetDate: date, baseRevision: state.sha },
+      );
+      if (!result.ok && result.state === "pending_verification") {
+        markPending(result.operationId);
+        return;
       }
+      if (!result.ok) {
+        const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
+        setError(conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to add subtask");
+        if (conflict) await fetchJournal();
+        return;
+      }
+      setAddSubFor(null);
+      setSubText("");
+      const content = String(result.result?.content ?? state.content ?? "");
+      const sha = String(result.result?.sha ?? state.sha);
+      const path = String(result.result?.path ?? state.path);
+      publishDaily(content, sha, path);
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("Network error");
     } finally {
       setActing(false);
     }
@@ -571,7 +479,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
 
   // ── Delete task subtree ─────────────────────────────
   async function handleDeleteTask(task: DailyTask) {
-    if (pendingOperationId || !state?.tasks) return;
+    if (pendingOperationId || !state?.tasks || !state.sha || !state.path) return;
 
     const taskIndex = state.tasks.findIndex((candidate) => candidate.id === task.id);
     const protectedLocators = focusSession
@@ -603,11 +511,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       return;
     }
 
-    const parent =
-      task.parentId === null
-        ? null
-        : state.tasks.find((candidate) => candidate.id === task.parentId);
-
+    const locator = createTaskLocator(task, state.tasks);
     setActing(true);
     setDeletingTaskId(task.id);
     setError(null);
@@ -615,44 +519,29 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     try {
       const result = await apiOperation(
         "deleteTask",
-        {
-          task: {
-            lineNumber: task.lineNumber,
-            text: task.text,
-            indent: task.indent,
-            parentText: parent?.text ?? null,
-          },
-        },
+        { task: locator },
         { targetDate: date, baseRevision: state.sha },
       );
-
       if (!result.ok && result.state === "pending_verification") {
         markPending(result.operationId);
         return;
       }
       if (!result.ok) {
-        setError(result.error ?? "删除任务失败");
+        const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
+        setError(conflict ? "操作冲突，请刷新重试" : result.error ?? "删除任务失败");
+        if (conflict) await fetchJournal();
         return;
       }
-
       setDeleteConfirmFor(null);
       setAddSubFor(null);
       setSubText("");
-
       if (typeof result.result?.content === "string") {
         const content = result.result.content;
         const sha = String(result.result.sha ?? state.sha);
         const path = String(result.result?.path ?? state.path);
         publishDaily(content, sha, path);
       } else {
-        const latest = await fetchJournal();
-        if (latest?.exists && latest.path && latest.sha && latest.content) {
-          window.dispatchEvent(
-            new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
-              detail: { sourceId, date, path: latest.path, sha: latest.sha, content: latest.content },
-            })
-          );
-        }
+        await fetchJournal();
       }
     } catch (err) {
       if (!(err instanceof AuthError)) {

@@ -27,7 +27,7 @@ test("UI components write only through apiOperation", () => {
   assert.match(read("../src/components/app-shell/capture-fab.tsx"), /apiOperation\(\s*"createInspiration"/);
   assert.match(read("../src/features/inspirations/inspiration-feed.tsx"), /apiOperation\(\s*"appendInspirationPatch"/);
   assert.match(read("../src/features/jottings/jottings-card.tsx"), /apiOperation\(\s*"attachImage"/);
-  assert.match(read("../src/features/daily/daily-dashboard.tsx"), /apiOperation\(\s*"updateDaily"/);
+  assert.match(read("../src/features/daily/daily-dashboard.tsx"), /apiOperation\(\s*"setTaskDone"/);
   assert.match(read("../src/features/daily/daily-dashboard.tsx"), /apiOperation\(\s*"saveFocusSession"/);
 });
 
