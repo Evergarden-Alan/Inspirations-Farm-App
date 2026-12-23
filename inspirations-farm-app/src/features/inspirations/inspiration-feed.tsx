@@ -191,66 +191,90 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     }
   }
 
-  // ── Delete with undo ────────────────────────────────
-  const [pendingDelete, setPendingDelete] = useState<{
+  // ── Archive with restore ────────────────────────────
+  const [archivedNotice, setArchivedNotice] = useState<{
     item: Inspiration;
-    timeoutId: ReturnType<typeof setTimeout>;
+    newSha: string;
   } | null>(null);
+  const [permanentDeleteFor, setPermanentDeleteFor] = useState<Inspiration | null>(null);
 
-  async function execDelete(item: Inspiration) {
+  async function handleArchive(item: Inspiration) {
+    setActionLoading(item.sha);
+    setError(null);
+    try {
+      const result = await apiOperation(
+        "setInspirationStatus",
+        { status: "completed" },
+        { targetId: item.id, baseRevision: item.sha },
+      );
+      if (result.ok) {
+        const newSha = String(result.result?.sha ?? item.sha);
+        setItems((prev) => prev.filter((i) => i.path !== item.path));
+        setArchivedNotice({ item, newSha });
+        toast.success(`已归档「${item.title}」`);
+      } else if (result.state === "pending_verification") {
+        toast.error("结果待确认，请刷新核对");
+      } else {
+        toast.error(result.error ?? "归档失败");
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast.error("Network error");
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  async function handleRestoreArchived() {
+    if (!archivedNotice) return;
+    const { item, newSha } = archivedNotice;
+    setActionLoading(newSha);
+    setError(null);
+    try {
+      const result = await apiOperation(
+        "setInspirationStatus",
+        { status: "active" },
+        { targetId: item.id, baseRevision: newSha },
+      );
+      if (result.ok) {
+        setArchivedNotice(null);
+        await fetchItems();
+        toast.success("已恢复灵感");
+      } else if (result.state === "pending_verification") {
+        toast.error("结果待确认，请刷新核对");
+      } else {
+        toast.error(result.error ?? "恢复失败");
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast.error("Network error");
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  async function execPermanentDelete(item: Inspiration) {
+    setActionLoading(item.sha);
+    setError(null);
     try {
       const result = await apiOperation(
         "deleteInspiration",
         {},
         { targetId: item.id, baseRevision: item.sha },
       );
-      if (!result.ok && result.state !== "pending_verification") {
-        setError(result.error ?? "Failed to delete");
+      if (result.ok) {
+        setItems((prev) => prev.filter((i) => i.path !== item.path));
+        setPermanentDeleteFor(null);
+        toast.success(`已永久删除「${item.title}」`);
+      } else if (result.state === "pending_verification") {
+        toast.error("结果待确认，请刷新核对");
+      } else {
+        toast.error(result.error ?? "永久删除失败");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
-      // Re-add on failure
-      setItems((prev) => [item, ...prev]);
+      if (!(err instanceof AuthError)) toast.error("Network error");
+    } finally {
+      setActionLoading(null);
     }
   }
-
-  async function handleDelete(item: Inspiration) {
-    // Optimistic remove immediately
-    setItems((prev) => prev.filter((i) => i.sha !== item.sha));
-    setError(null);
-
-    // Clear any existing pending delete first and await its execution to avoid
-    // race condition where first delete fails but second succeeds, leaving
-    // inconsistent UI state
-    if (pendingDelete) {
-      clearTimeout(pendingDelete.timeoutId);
-      await execDelete(pendingDelete.item);
-    }
-
-    const timeoutId = setTimeout(() => {
-      setPendingDelete(null);
-      execDelete(item);
-    }, 3500);
-
-    setPendingDelete({ item, timeoutId });
-  }
-
-  function handleUndoDelete() {
-    if (!pendingDelete) return;
-    clearTimeout(pendingDelete.timeoutId);
-    // Re-insert at original position is hard; prepend is acceptable
-    setItems((prev) => [pendingDelete.item, ...prev]);
-    setPendingDelete(null);
-  }
-
-  // Clean up pending delete timer on unmount to prevent memory leak
-  useEffect(() => {
-    return () => {
-      if (pendingDelete) {
-        clearTimeout(pendingDelete.timeoutId);
-      }
-    };
-  }, [pendingDelete]);
 
   // ── Auto-resize textarea ────────────────────────────
   function autoResize(el: HTMLTextAreaElement) {
@@ -570,9 +594,9 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         </section>
       )}
 
-      {/* Undo delete toast */}
+      {/* Archived notice with restore */}
       <AnimatePresence>
-        {pendingDelete && (
+        {archivedNotice && (
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -580,17 +604,54 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
             transition={{ duration: 0.18 }}
             className="flex items-center justify-between gap-3 rounded-xl bg-[var(--farm-green-strong)] px-3 py-2 text-sm text-[var(--primary-foreground)] shadow-lg"
           >
-            <span className="text-xs opacity-75">已删除「{pendingDelete.item.title}」</span>
+            <span className="text-xs opacity-75">已归档「{archivedNotice.item.title}」</span>
             <button
-              onClick={handleUndoDelete}
-              className="flex shrink-0 items-center gap-1 text-xs font-semibold hover:opacity-75"
+              onClick={handleRestoreArchived}
+              disabled={actionLoading !== null}
+              className="flex shrink-0 items-center gap-1 text-xs font-semibold hover:opacity-75 disabled:opacity-50"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              撤销
+              恢复
             </button>
           </motion.div>
         )}
       </AnimatePresence>
+
+      {permanentDeleteFor && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认永久删除"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-5 shadow-xl">
+            <p className="text-sm font-semibold text-[var(--farm-ink)]">
+              确认永久删除「{permanentDeleteFor.title}」？
+            </p>
+            <p className="mt-2 text-xs text-[var(--farm-muted)]">
+              永久删除不可撤销；如需恢复，只能通过 Git 历史的新提交恢复。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPermanentDeleteFor(null)}
+                disabled={actionLoading !== null}
+                className="min-h-10 rounded-lg px-3 text-xs text-[var(--farm-muted)] hover:bg-[var(--farm-paper-deep)] disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void execPermanentDelete(permanentDeleteFor)}
+                disabled={actionLoading !== null}
+                className="min-h-10 rounded-lg bg-[var(--farm-danger)] px-4 text-xs font-semibold text-[var(--farm-paper-raised)] disabled:opacity-50"
+              >
+                确认永久删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Timeline */}
       <section className="space-y-3">
@@ -621,7 +682,8 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                 <InspirationCard
                   item={item}
                   onComplete={handleComplete}
-                  onDelete={handleDelete}
+                  onArchive={handleArchive}
+                  onRequestPermanentDelete={setPermanentDeleteFor}
                   onPush={handlePushToDaily}
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
@@ -646,7 +708,8 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                 <InspirationCard
                   item={item}
                   onComplete={handleComplete}
-                  onDelete={handleDelete}
+                  onArchive={handleArchive}
+                  onRequestPermanentDelete={setPermanentDeleteFor}
                   onPush={handlePushToDaily}
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
@@ -669,7 +732,8 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 function InspirationCard({
   item,
   onComplete,
-  onDelete,
+  onArchive,
+  onRequestPermanentDelete,
   onPush,
   onAppend,
   onAppendToggle,
@@ -681,7 +745,8 @@ function InspirationCard({
 }: {
   item: Inspiration;
   onComplete: (item: Inspiration) => void;
-  onDelete: (item: Inspiration) => void;
+  onArchive: (item: Inspiration) => void;
+  onRequestPermanentDelete: (item: Inspiration) => void;
   onPush: (item: Inspiration) => void;
   onAppend: (item: Inspiration) => void;
   onAppendToggle: (item: Inspiration | null) => void;
@@ -941,13 +1006,25 @@ function InspirationCard({
                         role="menuitem"
                         onClick={() => {
                           setMenuOpen(false);
-                          onDelete(item);
+                          onArchive(item);
+                        }}
+                        disabled={disabled}
+                        className="flex w-full touch-manipulation items-center gap-2 px-3 py-2 text-sm text-[var(--farm-ink)] transition-colors hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)]"
+                      >
+                        <Check className="w-4 h-4" />
+                        归档
+                      </button>
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onRequestPermanentDelete(item);
                         }}
                         disabled={disabled}
                         className="flex w-full touch-manipulation items-center gap-2 px-3 py-2 text-sm text-[var(--farm-danger)] transition-colors hover:bg-[var(--farm-danger-bg)]"
                       >
                         <Trash2 className="w-4 h-4" />
-                        删除
+                        永久删除…
                       </button>
                     </motion.div>
                   </>
