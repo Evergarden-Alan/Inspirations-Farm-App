@@ -1,20 +1,12 @@
 Done
 - S0 security foundation baseline
-- S1 Task 1: signed session, PIN and returnTo core
-- S1 Task 2: persistent login rate limiter and mock Upstash store
-- S1 Task 3: Next.js auth integration, headers and env docs
-- S1 Task 4: public login page, unlock and logout routes
-- S1 Task 5: workspace page auth and read-only GET loaders
-- S1 Task 6: existing API guards and private no-store responses
-- S1 Task 7: client cookie migration, shell cleanup and legacy PIN removal
-- S1 Task 8: static-only service worker and public offline page
-- S1 Task 9: Playwright auth, headers, rate limit and SW regression coverage
+- S1 server sessions, login rate limiting, read-only GET and static-only service worker
 
 Doing
-- S1 verification records (Task 10 next)
+- Phase 1 review only
 
 Next
-- S1 Task 10 verification record, then write and review phase-2-implementation-plan.md
+- Write and review phase-2-implementation-plan.md (unified GraphQL writes and resource boundaries)
 
 Bugs
 - All production findings remain open until their owning phase supplies passing evidence

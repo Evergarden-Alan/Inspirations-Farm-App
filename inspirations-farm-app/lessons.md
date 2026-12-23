@@ -24,3 +24,8 @@
 - Symptom: `npm --prefix inspirations-farm-app install` created a nested `inspirations-farm-app/inspirations-farm-app` with its own `package.json` and `node_modules`.
 - Cause: the shell working directory had persisted inside the app directory while the prefix remained relative.
 - Prevention: run package commands from the repository root or pass an absolute `--prefix` path.
+
+## Streaming server redirect returns HTTP 200
+- Symptom: unauthenticated `GET /` returned HTTP 200 with a redirect instruction instead of 307; the browser eventually reached `/login`.
+- Cause: `requirePageAuth()` calls `redirect()` during streamed server rendering after the status was already committed.
+- Prevention: keep page-level auth as the security boundary, add `src/proxy.ts` for an HTTP-level redirect, and assert the HTTP status in E2E.

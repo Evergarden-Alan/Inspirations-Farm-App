@@ -371,3 +371,30 @@ npm 安装报告 38 项 audit findings，未执行自动修复，留待 Task 5 �
 **Phase 0: passed**
 
 V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s0-task5.md`。未提交或推送。
+
+## 15. Phase 1 验证记录（2026-12-23）
+
+- 环境：Node `v26.15.1`；Next.js `16.5.0`；端口 3100 隔离测试 vault；mock Upstash 3101；Chromium 159.0.8154.6；分支 `fix/security-data-integrity`。
+- V01：
+  - 未登录页面/RSC 经 `src/proxy.ts` 307 跳转 `/login?returnTo=...`，响应无私人标记；API 401：passed
+  - 会话 Cookie `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`：passed
+  - 登出 303 `/login` 并清除 Cookie；伪造/过期 Cookie 拒绝：passed
+  - 限流 5 IP / 10 全局返回 429 + `Retry-After`；Store 不可用 503：passed
+  - 同源 mutation 403（缺少或跨站 Origin）：passed
+  - 响应头 `Cache-Control: private, no-store`、`nosniff`、`Referrer-Policy`、`frame-ancestors 'none'`：passed
+- V02：
+  - GET 只读（`dashboard-loader` 不再调用 `getInspirations` / `syncCompletedIdeas`；`data.ts` 移除对账 helper）：passed
+  - SW 旧缓存清除、仅缓存静态 allowlist、离线只显示 `offline.html`、旧 `app_pin` 清理：passed
+- 命令结果：
+  - `npm --prefix inspirations-farm-app test`：87/87 pass
+  - `npm --prefix inspirations-farm-app run typecheck`：退出 0
+  - `npm --prefix inspirations-farm-app run lint`：退出 0
+  - `npm --prefix inspirations-farm-app run build`：成功；路由 `ƒ /`、`ƒ /api/attachment`、`ƒ /api/auth/logout`、`ƒ /api/auth/unlock`、`ƒ /api/daily`、`ƒ /api/github`、`ƒ /inspirations`、`ƒ /jottings`、`ƒ /login`、`ƒ Proxy (Middleware)`，以及 `○ /manifest.webmanifest`
+  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `bb8c29d4652711da1e9367d12448e0c4655486f2`
+  - `npm --prefix inspirations-farm-app run test:e2e`：6 passed（auth 4、render 1、sw 1）
+- 未运行项与剩余风险：Vercel WAF 真实规则与真实 Upstash 配置尚未部署验证；完整 CSP 未实现（本阶段仅 `frame-ancestors 'none'`）；S2 写入层、资源路径白名单、YAML 校验与 operationId 去重未实施；真实设备/受信离线 V12 未验证。
+- 回退：恢复 Phase 1 提交；保留隔离测试仓库与历史证据；不改写用户数据或 Git 历史。
+
+**Phase 1: passed**
+
+V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-23-s1-verification.md`。
