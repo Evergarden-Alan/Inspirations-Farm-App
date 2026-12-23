@@ -140,19 +140,13 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (recoveryCheckedRef.current || !state?.tasks || !state.path) return;
     recoveryCheckedRef.current = true;
 
-    const stored = readFocusTimerState();
+    const stored = readFocusTimerState(state.tasks);
     if (!stored) return;
 
-    if (stored.date !== date || stored.path !== state.path) {
-      clearFocusTimerState();
-      return;
-    }
+    if (stored.date !== date || stored.path !== state.path) return;
 
     const activeTask = locateTask(state.tasks, stored.task);
-    if (!activeTask) {
-      clearFocusTimerState();
-      return;
-    }
+    if (!activeTask) return;
 
     const restored = fillMissingFocusBaselines(stored, state.tasks);
     if (restored !== stored) saveFocusTimerState(restored);
@@ -620,9 +614,8 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (!state?.path || !state.tasks) return;
     setError(null);
 
-    let stored = readFocusTimerState();
+    let stored = readFocusTimerState(state.tasks);
     if (stored && (stored.date !== date || stored.path !== state.path)) {
-      clearFocusTimerState();
       stored = null;
     }
 
@@ -674,9 +667,11 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (pendingOperationId || !state?.content || !state.sha || !state.path || !state.tasks) return false;
 
     const sessionsWithTime = timer.sessions.filter((session) => session.elapsedSeconds > 0);
-    const sessions = sessionsWithTime.length > 0
-      ? sessionsWithTime
-      : [timer.sessions[timer.activeSessionIndex]];
+    if (sessionsWithTime.length === 0) {
+      toast.info("没有可保存的专注时长");
+      return true;
+    }
+    const sessions = sessionsWithTime;
     if (sessions.some((session) => session.baseDurationSeconds === null)) {
       setError("计时目标已发生变化，无法确认原有时长");
       return false;

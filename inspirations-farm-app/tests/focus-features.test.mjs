@@ -120,8 +120,9 @@ test("switching while paused settles the old target and keeps the new one paused
   assert.deepEqual(completed.sessions.map((session) => session.elapsedSeconds), [10, 5]);
 });
 
-test("legacy v1 timer state migrates and malformed v2 state is rejected", () => {
-  const task = locator(4, "旧任务");
+test("legacy v1 timer state migrates strictly and malformed v3 state is rejected", () => {
+  const tasks = parseTasks("- [ ] a\n- [ ] b\n- [ ] c\n- [ ] d\n- [ ] 旧任务");
+  const task = createTaskLocator(tasks[4], tasks);
   const migrated = parseFocusTimerState({
     version: 1,
     date: "2026-07-30",
@@ -130,9 +131,10 @@ test("legacy v1 timer state migrates and malformed v2 state is rejected", () => 
     startTime: 1_000,
     pausedDuration: 42,
     isPaused: true,
-  });
+  }, tasks);
 
-  assert.equal(migrated?.version, 2);
+  assert.equal(migrated?.version, 3);
+  assert.equal(migrated?.ownerId, "legacy");
   assert.equal(migrated?.sessions[0].baseDurationSeconds, null);
   assert.equal(getFocusElapsedSeconds(migrated, 99_000), 42);
   assert.equal(parseFocusTimerState({ ...migrated, activeSessionIndex: 9 }), null);

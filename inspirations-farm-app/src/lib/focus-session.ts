@@ -48,6 +48,8 @@ export function applyFocusSessionDurations(
     assertDuration(write.baseDurationSeconds);
     assertDuration(write.additionalSeconds);
 
+    if (write.additionalSeconds === 0) continue;
+
     const tasks = parseTasks(updatedContent);
     const task = locateTask(tasks, write.task);
     if (!task) {

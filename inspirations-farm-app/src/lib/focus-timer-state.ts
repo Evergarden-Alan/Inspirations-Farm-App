@@ -1,6 +1,7 @@
-import type { DailyTaskLocator } from "./markdown-utils";
+import { createTaskLocator, type DailyTask, type DailyTaskLocator } from "./markdown-utils";
 
 export const FOCUS_TIMER_STORAGE_KEY = "farm_focus_timer";
+export const FOCUS_TIMER_CHANNEL = "farm-focus-timer";
 
 export interface FocusTargetSession {
   taskLocator: DailyTaskLocator;
@@ -9,8 +10,9 @@ export interface FocusTargetSession {
 }
 
 export interface FocusTimerState {
-  version: 2;
+  version: 3;
   sessionId: string;
+  ownerId: string;
   date: string;
   path: string;
   task: DailyTaskLocator;
@@ -67,11 +69,11 @@ function isFocusTargetSession(value: unknown): value is FocusTargetSession {
   );
 }
 
-function isFocusTimerStateV2(value: unknown): value is FocusTimerState {
+function isFocusTimerStateShape(value: unknown, version: 2 | 3): boolean {
   if (!value || typeof value !== "object") return false;
   const state = value as Partial<FocusTimerState>;
   if (
-    state.version !== 2 ||
+    state.version !== version ||
     typeof state.sessionId !== "string" ||
     state.sessionId.length === 0 ||
     state.sessionId.length > 200 ||
@@ -94,8 +96,32 @@ function isFocusTimerStateV2(value: unknown): value is FocusTimerState {
   ) {
     return false;
   }
-
+  if (version === 3) {
+    return typeof state.ownerId === "string" && state.ownerId.length > 0 && state.ownerId.length <= 200;
+  }
   return true;
+}
+
+function isFocusTimerStateV3(value: unknown): value is FocusTimerState {
+  return isFocusTimerStateShape(value, 3);
+}
+
+function isFocusTimerStateV2(value: unknown): value is LegacyFocusTimerStateV2 {
+  return isFocusTimerStateShape(value, 2);
+}
+
+interface LegacyFocusTimerStateV2 {
+  version: 2;
+  sessionId: string;
+  date: string;
+  path: string;
+  task: DailyTaskLocator;
+  targetMode: FocusTimerState["targetMode"];
+  sessions: FocusTargetSession[];
+  activeSessionIndex: number;
+  segmentStartedAt: number;
+  segmentElapsedSeconds: number;
+  isPaused: boolean;
 }
 
 function isLegacyFocusTimerState(value: unknown): value is LegacyFocusTimerState {
@@ -122,15 +148,17 @@ function createSessionId(now: number): string {
 export function createFocusTimerState(
   target: FocusTimerTargetInput,
   now = Date.now(),
-  sessionId = createSessionId(now)
+  sessionId = createSessionId(now),
+  ownerId = "legacy"
 ): FocusTimerState {
   const sessions = target.sessions?.length
     ? target.sessions.map((session) => ({ ...session, elapsedSeconds: 0 }))
     : [{ taskLocator: target.task, elapsedSeconds: 0, baseDurationSeconds: null }];
 
   return {
-    version: 2,
+    version: 3,
     sessionId,
+    ownerId,
     date: target.date,
     path: target.path,
     task: target.task,
@@ -143,29 +171,87 @@ export function createFocusTimerState(
   };
 }
 
-export function parseFocusTimerState(value: unknown): FocusTimerState | null {
-  if (isFocusTimerStateV2(value)) return value;
-  if (!isLegacyFocusTimerState(value)) return null;
+function resolveLegacyTask(
+  tasks: DailyTask[],
+  locator: DailyTaskLocator
+): DailyTask | null {
+  if (locator.taskId) {
+    const matches = tasks.filter((task) => task.taskId === locator.taskId);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  const text = locator.text.trim();
+  const matches = tasks.filter((task) => {
+    const current = createTaskLocator(task, tasks);
+    return current.text === text &&
+      current.indent === locator.indent &&
+      current.parentText === (locator.parentText ?? null);
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
 
+export function migrateFocusTimerState(
+  value: unknown,
+  tasks: DailyTask[]
+): FocusTimerState | null {
+  if (isFocusTimerStateV3(value)) return value;
+  if (isFocusTimerStateV2(value)) {
+    const task = resolveLegacyTask(tasks, value.task);
+    if (!task) return null;
+    const migratedTask = createTaskLocator(task, tasks);
+    const sessions: FocusTargetSession[] = [];
+    for (const session of value.sessions) {
+      const target = resolveLegacyTask(tasks, session.taskLocator);
+      if (!target) return null;
+      sessions.push({
+        taskLocator: createTaskLocator(target, tasks),
+        elapsedSeconds: session.elapsedSeconds,
+        baseDurationSeconds: session.baseDurationSeconds,
+      });
+    }
+    return {
+      version: 3,
+      sessionId: value.sessionId,
+      ownerId: "legacy",
+      date: value.date,
+      path: value.path,
+      task: migratedTask,
+      targetMode: value.targetMode,
+      sessions,
+      activeSessionIndex: value.activeSessionIndex,
+      segmentStartedAt: value.segmentStartedAt,
+      segmentElapsedSeconds: value.segmentElapsedSeconds,
+      isPaused: value.isPaused,
+    };
+  }
+  if (!isLegacyFocusTimerState(value)) return null;
+  const task = resolveLegacyTask(tasks, value.task);
+  if (!task) return null;
+  const migratedTask = createTaskLocator(task, tasks);
   return {
-    version: 2,
+    version: 3,
     sessionId: `legacy-${value.startTime}-${value.task.lineNumber}`,
+    ownerId: "legacy",
     date: value.date,
     path: value.path,
-    task: value.task,
+    task: migratedTask,
     targetMode: "task",
-    sessions: [
-      {
-        taskLocator: value.task,
-        elapsedSeconds: 0,
-        baseDurationSeconds: null,
-      },
-    ],
+    sessions: [{ taskLocator: migratedTask, elapsedSeconds: 0, baseDurationSeconds: null }],
     activeSessionIndex: 0,
     segmentStartedAt: value.startTime,
     segmentElapsedSeconds: value.isPaused ? Math.floor(value.pausedDuration) : 0,
     isPaused: value.isPaused,
   };
+}
+
+export function parseFocusTimerState(
+  value: unknown,
+  tasks?: DailyTask[]
+): FocusTimerState | null {
+  if (isFocusTimerStateV3(value)) return value;
+  if (tasks && (isFocusTimerStateV2(value) || isLegacyFocusTimerState(value))) {
+    return migrateFocusTimerState(value, tasks);
+  }
+  return null;
 }
 
 export function getActiveSegmentElapsedSeconds(
@@ -265,31 +351,70 @@ export function finalizeFocusTimer(
   };
 }
 
-export function readFocusTimerState(): FocusTimerState | null {
-  if (typeof window === "undefined") return null;
+export type FocusTimerReadResult =
+  | { kind: "empty" }
+  | { kind: "ok"; state: FocusTimerState; migrated?: boolean }
+  | { kind: "needs-resolution"; raw: unknown; reason: string };
 
-  const stored = localStorage.getItem(FOCUS_TIMER_STORAGE_KEY);
-  if (!stored) return null;
-
+export function readFocusTimerStorage(tasks?: DailyTask[]): FocusTimerReadResult {
+  if (typeof window === "undefined") return { kind: "empty" };
+  let text: string | null;
   try {
-    const raw: unknown = JSON.parse(stored);
-    const state = parseFocusTimerState(raw);
-    if (state) {
-      if ((raw as { version?: unknown }).version !== 2) saveFocusTimerState(state);
-      return state;
-    }
+    text = localStorage.getItem(FOCUS_TIMER_STORAGE_KEY);
   } catch {
-    // Invalid JSON is handled by clearing the stale record below.
+    return { kind: "empty" };
   }
+  if (!text) return { kind: "empty" };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { kind: "needs-resolution", raw: text, reason: "invalid" };
+  }
+  if (isFocusTimerStateV3(raw)) return { kind: "ok", state: raw };
+  if (tasks) {
+    const migrated = migrateFocusTimerState(raw, tasks);
+    if (migrated) {
+      saveFocusTimerState(migrated);
+      return { kind: "ok", state: migrated, migrated: true };
+    }
+  }
+  return {
+    kind: "needs-resolution",
+    raw,
+    reason: isFocusTimerStateV2(raw) || isLegacyFocusTimerState(raw) ? "legacy-ambiguous" : "invalid",
+  };
+}
 
-  localStorage.removeItem(FOCUS_TIMER_STORAGE_KEY);
-  return null;
+export function readFocusTimerState(tasks?: DailyTask[]): FocusTimerState | null {
+  const result = readFocusTimerStorage(tasks);
+  return result.kind === "ok" ? result.state : null;
 }
 
 export function saveFocusTimerState(state: FocusTimerState): void {
   localStorage.setItem(FOCUS_TIMER_STORAGE_KEY, JSON.stringify(state));
 }
 
-export function clearFocusTimerState(): void {
-  localStorage.removeItem(FOCUS_TIMER_STORAGE_KEY);
+export function clearFocusTimerState(sessionId?: string): void {
+  if (typeof window === "undefined") return;
+  if (!sessionId) {
+    localStorage.removeItem(FOCUS_TIMER_STORAGE_KEY);
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(FOCUS_TIMER_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { sessionId?: unknown };
+    if (parsed.sessionId === sessionId) localStorage.removeItem(FOCUS_TIMER_STORAGE_KEY);
+  } catch {
+    // Preserve unreadable records for explicit inspection/discard.
+  }
+}
+
+export function isFocusOwner(state: FocusTimerState, ownerId: string): boolean {
+  return ownerId.length > 0 && state.ownerId === ownerId;
+}
+
+export function takeOverFocusTimer(state: FocusTimerState, ownerId: string): FocusTimerState {
+  return { ...state, ownerId };
 }
