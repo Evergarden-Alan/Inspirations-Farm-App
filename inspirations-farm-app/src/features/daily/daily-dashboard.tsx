@@ -26,7 +26,8 @@ import type { DailyTask } from "@/lib/github";
 import {
   clearFocusTimerState,
   createFocusTimerState,
-  readFocusTimerState,
+  finalizeFocusTimer,
+  readFocusTimerStorage,
   saveFocusTimerState,
   type FocusTimerState,
 } from "@/lib/focus-timer-state";
@@ -66,6 +67,28 @@ interface FocusSession {
   task: DailyTask;
   timer: FocusTimerState;
   targetLabels: string[];
+}
+
+type FocusRecovery =
+  | { kind: "state"; state: FocusTimerState; otherDay: boolean }
+  | { kind: "needs-resolution" };
+
+function recoveredTask(state: FocusTimerState): DailyTask {
+  const locator = state.task;
+  return {
+    id: -1,
+    parentId: null,
+    text: locator.text,
+    displayText: locator.text,
+    sourceIdeaId: null,
+    done: false,
+    indentLevel: locator.indentLevel ?? 0,
+    indent: locator.indent,
+    lineNumber: locator.lineNumber,
+    priority: "p2",
+    focusDuration: null,
+    taskId: locator.taskId ?? null,
+  };
 }
 
 function getFocusTargetLabels(timer: FocusTimerState, tasks: DailyTask[]): string[] {
@@ -130,6 +153,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
   const [taskMenuFor, setTaskMenuFor] = useState<number | null>(null);
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
+  const [focusRecovery, setFocusRecovery] = useState<FocusRecovery | null>(null);
   const recoveryCheckedRef = useRef(false);
   const { viewDate: date } = useLogicalDay();
   const loadedDateRef = useRef(date);
@@ -140,26 +164,38 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (recoveryCheckedRef.current || !state?.tasks || !state.path) return;
     recoveryCheckedRef.current = true;
 
-    const stored = readFocusTimerState(state.tasks);
-    if (!stored) return;
-
-    if (stored.date !== date || stored.path !== state.path) return;
-
-    const activeTask = locateTask(state.tasks, stored.task);
-    if (!activeTask) return;
-
-    const restored = fillMissingFocusBaselines(stored, state.tasks);
-    if (restored !== stored) saveFocusTimerState(restored);
-
-    const recoveryTimer = setTimeout(() => {
-      setFocusSession({
-        task: activeTask,
-        timer: restored,
-        targetLabels: getFocusTargetLabels(restored, state.tasks!),
-      });
-      setFocusTimerOpen(true);
-    }, 0);
-    return () => clearTimeout(recoveryTimer);
+    let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    const storage = readFocusTimerStorage(state.tasks);
+    if (storage.kind === "needs-resolution") {
+      recoveryTimer = setTimeout(() => setFocusRecovery({ kind: "needs-resolution" }), 0);
+    } else if (storage.kind === "ok") {
+      const stored = storage.state;
+      if (stored.date !== date || stored.path !== state.path) {
+        recoveryTimer = setTimeout(
+          () => setFocusRecovery({ kind: "state", state: stored, otherDay: true }),
+          0
+        );
+      } else {
+        const activeTask = locateTask(state.tasks, stored.task);
+        if (!activeTask) {
+          recoveryTimer = setTimeout(() => setFocusRecovery({ kind: "needs-resolution" }), 0);
+        } else {
+          const restored = fillMissingFocusBaselines(stored, state.tasks);
+          if (restored !== stored) saveFocusTimerState(restored);
+          recoveryTimer = setTimeout(() => {
+            setFocusSession({
+              task: activeTask,
+              timer: restored,
+              targetLabels: getFocusTargetLabels(restored, state.tasks!),
+            });
+            setFocusTimerOpen(true);
+          }, 0);
+        }
+      }
+    }
+    return () => {
+      if (recoveryTimer) clearTimeout(recoveryTimer);
+    };
   }, [date, state?.path, state?.tasks]);
 
   function publishDaily(content: string, sha: string, path: string) {
@@ -614,30 +650,35 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     if (!state?.path || !state.tasks) return;
     setError(null);
 
-    let stored = readFocusTimerState(state.tasks);
-    if (stored && (stored.date !== date || stored.path !== state.path)) {
-      stored = null;
+    const storage = readFocusTimerStorage(state.tasks);
+    if (storage.kind === "needs-resolution") {
+      setFocusRecovery({ kind: "needs-resolution" });
+      return;
     }
-
-    if (stored) {
-      const activeTask = locateTask(state.tasks, stored.task);
-      if (activeTask) {
-        if (activeTask.id !== task.id) {
-          toast.info(`「${activeTask.displayText}」正在计时，请先结束或中止`);
-          return;
-        }
-
-        const restored = fillMissingFocusBaselines(stored, state.tasks);
-        if (restored !== stored) saveFocusTimerState(restored);
-        setFocusSession({
-          task: activeTask,
-          timer: restored,
-          targetLabels: getFocusTargetLabels(restored, state.tasks),
-        });
-        setFocusTimerOpen(true);
+    if (storage.kind === "ok") {
+      const stored = storage.state;
+      if (stored.date !== date || stored.path !== state.path) {
+        setFocusRecovery({ kind: "state", state: stored, otherDay: true });
         return;
       }
-      clearFocusTimerState();
+      const activeTask = locateTask(state.tasks, stored.task);
+      if (!activeTask) {
+        setFocusRecovery({ kind: "needs-resolution" });
+        return;
+      }
+      if (activeTask.id !== task.id) {
+        toast.info(`「${activeTask.displayText}」正在计时，请先结束或中止`);
+        return;
+      }
+      const restored = fillMissingFocusBaselines(stored, state.tasks);
+      if (restored !== stored) saveFocusTimerState(restored);
+      setFocusSession({
+        task: activeTask,
+        timer: restored,
+        targetLabels: getFocusTargetLabels(restored, state.tasks),
+      });
+      setFocusTimerOpen(true);
+      return;
     }
 
     const directSubtasks = state.tasks.filter(
@@ -663,8 +704,38 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     setFocusTimerOpen(true);
   }
 
+  function handleContinueRecoveredFocus() {
+    if (!focusRecovery || focusRecovery.kind !== "state") return;
+    const stored = focusRecovery.state;
+    setFocusRecovery(null);
+    setFocusSession({
+      task: recoveredTask(stored),
+      timer: stored,
+      targetLabels: stored.sessions.map((session) => session.taskLocator.text),
+    });
+    setFocusTimerOpen(true);
+  }
+
+  async function handleSaveRecoveredFocus() {
+    if (!focusRecovery || focusRecovery.kind !== "state") return;
+    const finalized = finalizeFocusTimer(focusRecovery.state, Date.now());
+    const saved = await handleSaveFocusSession(finalized);
+    if (saved) {
+      clearFocusTimerState(finalized.sessionId);
+      setFocusRecovery(null);
+    }
+  }
+
+  function handleDiscardRecoveredFocus() {
+    if (!focusRecovery) return;
+    if (focusRecovery.kind === "state") clearFocusTimerState(focusRecovery.state.sessionId);
+    else clearFocusTimerState();
+    setFocusRecovery(null);
+  }
+
   async function handleSaveFocusSession(timer: FocusTimerState): Promise<boolean> {
-    if (pendingOperationId || !state?.content || !state.sha || !state.path || !state.tasks) return false;
+    if (pendingOperationId) return false;
+    if (timer.date === date && (!state?.content || !state.sha || !state.path || !state.tasks)) return false;
 
     const sessionsWithTime = timer.sessions.filter((session) => session.elapsedSeconds > 0);
     if (sessionsWithTime.length === 0) {
@@ -681,6 +752,18 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
     setError(null);
 
     try {
+      let baseRevision: string;
+      if (timer.date === date) {
+        baseRevision = state!.sha!;
+      } else {
+        const res = await apiFetch(`/api/daily?date=${encodeURIComponent(timer.date)}`);
+        const data = await res.json();
+        if (!data.ok || !data.exists || typeof data.sha !== "string") {
+          setError("原日期日记不存在或无法读取");
+          return false;
+        }
+        baseRevision = data.sha;
+      }
       const result = await apiOperation(
         "saveFocusSession",
         {
@@ -691,7 +774,7 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
             additionalSeconds: session.elapsedSeconds,
           })),
         },
-        { targetDate: timer.date, baseRevision: state.sha },
+        { targetDate: timer.date, baseRevision },
       );
       if (!result.ok) {
         if (result.state === "pending_verification") {
@@ -705,10 +788,14 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
         throw err;
       }
 
-      const content = String(result.result?.content ?? state.content ?? "");
-      const sha = String(result.result?.sha ?? state.sha);
-      const path = String(result.result?.path ?? state.path);
-      publishDaily(content, sha, path);
+      if (timer.date === date) {
+        const content = String(result.result?.content ?? state?.content ?? "");
+        const sha = String(result.result?.sha ?? state?.sha ?? "");
+        const path = String(result.result?.path ?? state?.path ?? "");
+        publishDaily(content, sha, path);
+      } else {
+        setFocusRecovery(null);
+      }
       toast.success(`专注时长已保存 · ${formatSecondsToMdDuration(
         sessions.reduce((total, session) => total + session.elapsedSeconds, 0)
       )}`);
@@ -816,6 +903,24 @@ export function DailyDashboard({ initialDaily }: DailyDashboardProps = {}) {
       </CardHeader>
 
       <CardContent className="space-y-3">
+        {focusRecovery && (
+          <div role="alert" className="farm-alert-error flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+            {focusRecovery.kind === "needs-resolution" ? (
+              <span>专注记录待核对，原始数据已保留</span>
+            ) : (
+              <span>发现 {focusRecovery.state.date} 未保存的专注记录</span>
+            )}
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {focusRecovery.kind === "state" && (
+                <>
+                  <button type="button" onClick={handleContinueRecoveredFocus} className="underline">继续原日期计时</button>
+                  <button type="button" onClick={() => void handleSaveRecoveredFocus()} disabled={acting} className="underline disabled:opacity-50">保存到原日期</button>
+                </>
+              )}
+              <button type="button" onClick={handleDiscardRecoveredFocus} className="underline">丢弃</button>
+            </div>
+          </div>
+        )}
         {pendingOperationId && (
           <div className="farm-alert-error flex items-center justify-between gap-3 px-3 py-2 text-xs" role="alert">
             <span>结果待确认，请先核对结果后再操作</span>

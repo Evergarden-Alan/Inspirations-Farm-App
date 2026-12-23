@@ -17,12 +17,15 @@ import {
   finalizeFocusTimer,
   getFocusElapsedSeconds,
   getFocusSessionElapsedSeconds,
+  isFocusOwner,
   pauseFocusTimer,
   resumeFocusTimer,
   saveFocusTimerState,
   switchFocusSession,
+  takeOverFocusTimer,
   type FocusTimerState,
 } from "@/lib/focus-timer-state";
+import { broadcastFocusState, getTabOwnerId, subscribeFocusState } from "@/lib/focus-tab-owner";
 import type { DailyTask } from "@/lib/github";
 
 interface FocusTimerProps {
@@ -54,6 +57,7 @@ export function FocusTimer({
   onAbort,
 }: FocusTimerProps) {
   const [timerState, setTimerState] = useState(initialState);
+  const [ownerId] = useState(getTabOwnerId);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [isCompleting, setIsCompleting] = useState(false);
   const [saveError, setSaveError] = useState(false);
@@ -61,6 +65,17 @@ export function FocusTimer({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const errorId = useId();
+  const ownsTimer = isFocusOwner(timerState, ownerId);
+  const controlsDisabled = isCompleting || !ownsTimer;
+
+  useEffect(() => {
+    return subscribeFocusState((incoming) => {
+      if (incoming.sessionId !== timerState.sessionId) return;
+      setTimerState(incoming);
+      setClockNow(Date.now());
+      onTimerStateChange(incoming);
+    });
+  }, [timerState.sessionId, onTimerStateChange]);
 
   useEffect(() => {
     if (timerState.isPaused) return;
@@ -84,7 +99,7 @@ export function FocusTimer({
   }, []);
 
   const handlePauseResume = useCallback(() => {
-    if (isCompleting) return;
+    if (isCompleting || !ownsTimer) return;
 
     const now = Date.now();
     const nextState = timerState.isPaused
@@ -94,47 +109,60 @@ export function FocusTimer({
     setTimerState(nextState);
     setClockNow(now);
     saveFocusTimerState(nextState);
+    broadcastFocusState(nextState);
     onTimerStateChange(nextState);
-  }, [isCompleting, onTimerStateChange, timerState]);
+  }, [isCompleting, onTimerStateChange, ownsTimer, timerState]);
 
   const handleSwitchSession = useCallback((nextIndex: number) => {
-    if (isCompleting) return;
+    if (isCompleting || !ownsTimer) return;
     const now = Date.now();
     const nextState = switchFocusSession(timerState, nextIndex, now);
     if (nextState === timerState) return;
     setTimerState(nextState);
     setClockNow(now);
     saveFocusTimerState(nextState);
+    broadcastFocusState(nextState);
     onTimerStateChange(nextState);
-  }, [isCompleting, onTimerStateChange, timerState]);
+  }, [isCompleting, onTimerStateChange, ownsTimer, timerState]);
 
   const handleComplete = useCallback(async () => {
-    if (isCompleting) return;
+    if (isCompleting || !ownsTimer) return;
 
     const now = Date.now();
     const finalizedState = finalizeFocusTimer(timerState, now);
     setTimerState(finalizedState);
     setClockNow(now);
     saveFocusTimerState(finalizedState);
+    broadcastFocusState(finalizedState);
     onTimerStateChange(finalizedState);
     setIsCompleting(true);
     setSaveError(false);
     const saved = await onComplete(finalizedState);
 
     if (saved) {
-      clearFocusTimerState();
+      clearFocusTimerState(finalizedState.sessionId);
       onFinished();
       return;
     }
 
     setSaveError(true);
     setIsCompleting(false);
-  }, [isCompleting, onComplete, onFinished, onTimerStateChange, timerState]);
+  }, [isCompleting, onComplete, onFinished, onTimerStateChange, ownsTimer, timerState]);
 
   const handleAbort = useCallback(() => {
-    clearFocusTimerState();
+    if (!ownsTimer) return;
+    clearFocusTimerState(timerState.sessionId);
     onAbort();
-  }, [onAbort]);
+  }, [onAbort, ownsTimer, timerState.sessionId]);
+
+  const handleTakeOver = useCallback(() => {
+    if (isCompleting) return;
+    const nextState = takeOverFocusTimer(timerState, ownerId);
+    setTimerState(nextState);
+    saveFocusTimerState(nextState);
+    broadcastFocusState(nextState);
+    onTimerStateChange(nextState);
+  }, [isCompleting, onTimerStateChange, ownerId, timerState]);
 
   function handleDialogKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape" && !isCompleting) {
@@ -195,6 +223,20 @@ export function FocusTimer({
           <X className="h-5 w-5" />
         </button>
 
+        {!ownsTimer && (
+          <div role="alert" className="flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-[var(--farm-line)] bg-[var(--farm-yellow-soft,var(--farm-paper-deep))] px-3 py-2 text-xs text-[var(--farm-ink)]">
+            <span>另一标签页正在计时</span>
+            <button
+              type="button"
+              onClick={handleTakeOver}
+              disabled={isCompleting}
+              className="shrink-0 rounded-lg bg-[var(--farm-green)] px-3 py-1.5 font-semibold text-[var(--farm-paper-raised)] disabled:opacity-50"
+            >
+              接管计时
+            </button>
+          </div>
+        )}
+
         <div className="max-w-full px-8 text-center">
           <p className="mb-2 font-mono text-xs uppercase tracking-wider text-[var(--farm-muted)]">
             专注模式
@@ -232,7 +274,7 @@ export function FocusTimer({
                     key={`${session.taskLocator.lineNumber}:${session.taskLocator.text}`}
                     type="button"
                     aria-pressed={active}
-                    disabled={isCompleting}
+                    disabled={controlsDisabled}
                     onClick={() => handleSwitchSession(index)}
                     className={`min-h-11 max-w-full rounded-xl border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50 ${
                       active
@@ -317,7 +359,7 @@ export function FocusTimer({
             <Button
               type="button"
               onClick={handlePauseResume}
-              disabled={isCompleting}
+              disabled={controlsDisabled}
               variant="outline"
               className="h-11 min-w-[120px] gap-2"
             >
@@ -337,7 +379,7 @@ export function FocusTimer({
             <Button
               type="button"
               onClick={() => void handleComplete()}
-              disabled={isCompleting}
+              disabled={controlsDisabled}
               className="farm-primary-button h-11 min-w-[140px] gap-2"
             >
               {isCompleting ? (
@@ -351,7 +393,7 @@ export function FocusTimer({
             <Button
               type="button"
               onClick={() => setConfirmingAbort(true)}
-              disabled={isCompleting}
+              disabled={controlsDisabled}
               variant="outline"
               className="h-11 min-w-[120px] gap-2 border-[var(--farm-danger-line)] text-[var(--farm-danger)] hover:bg-[var(--farm-danger-bg)]"
             >
