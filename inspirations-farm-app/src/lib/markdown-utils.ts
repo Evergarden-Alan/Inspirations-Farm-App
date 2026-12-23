@@ -62,13 +62,28 @@ export interface DailyTask {
   lineNumber: number;
   priority: string; // p0 | p1 | p2 | p3, default "p2"
   focusDuration: string | null; // extracted from ⏱️XhYYm marker, null if absent
+  taskId: string | null; // UUID from trailing ^if-<uuid>, null for legacy tasks
 }
 
 export interface DailyTaskLocator {
   lineNumber: number;
   text: string;
   indent: string;
+  indentLevel: number;
   parentText: string | null;
+  parentOccurrence: number | null;
+  occurrence: number;
+  taskId: string | null;
+}
+
+export const TASK_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export class DuplicateTaskIdError extends Error {
+  readonly code = "DUPLICATE_TASK_ID";
+  constructor(taskId: string) {
+    super(`Duplicate task id: ${taskId}`);
+    this.name = "DuplicateTaskIdError";
+  }
 }
 
 export interface DailyNote {
@@ -256,6 +271,7 @@ export function parseTasks(markdown: string): DailyTask[] {
         lineNumber: lineNum,
         priority: metadata.priority,
         focusDuration: metadata.focusDuration,
+        taskId: metadata.taskId,
       });
     }
   }
@@ -267,6 +283,7 @@ interface TaskMetadata {
   priority: string;
   priorityTag: string | null;
   focusDuration: string | null;
+  taskId: string | null;
 }
 
 /** Parse supported trailing task metadata in either legacy order. */
@@ -274,6 +291,14 @@ function parseTaskMetadata(text: string): TaskMetadata {
   let content = text.trim();
   let priorityTag: string | null = null;
   let focusDuration: string | null = null;
+  let taskId: string | null = null;
+
+  // Obsidian block ID sits at the very end of the task metadata.
+  const blockIdMatch = content.match(/\s+\^if-(\S+)\s*$/);
+  if (blockIdMatch && TASK_ID_RE.test(blockIdMatch[1])) {
+    taskId = blockIdMatch[1].toLowerCase();
+    content = content.slice(0, blockIdMatch.index).trim();
+  }
 
   // Repeating the scan lets both "#p1 ⏱️25m" and "⏱️25m #p1"
   // round-trip while serialization below always emits one canonical order.
@@ -301,6 +326,7 @@ function parseTaskMetadata(text: string): TaskMetadata {
     priority: priorityTag?.slice(1) ?? "p2",
     priorityTag,
     focusDuration,
+    taskId,
   };
 }
 
@@ -331,8 +357,44 @@ export function setTaskFocusDurationAtLine(
     return content;
   }
   const prioritySuffix = metadata.priorityTag ? ` ${metadata.priorityTag}` : "";
-  lines[lineIndex] = `${match[1]}${metadata.content} ⏱️${nextDuration}${prioritySuffix}${match[3]}`;
+  const taskIdSuffix = metadata.taskId ? ` ^if-${metadata.taskId}` : "";
+  lines[lineIndex] = `${match[1]}${metadata.content} ⏱️${nextDuration}${prioritySuffix}${taskIdSuffix}${match[3]}`;
   return lines.join("\n");
+}
+
+/** Build a locator that remains useful when line numbers shift after edits. */
+export function appendTaskIdAtLine(content: string, lineIndex: number, taskId: string): string {
+  if (!TASK_ID_RE.test(taskId)) return content;
+  const lines = content.split("\n");
+  const line = lines[lineIndex];
+  if (!line) return content;
+  const match = line.match(/^(\s*[-+*]\s*\[[ xX>]\]\s+)(.*?)(\s*)$/);
+  if (!match) return content;
+  const metadata = parseTaskMetadata(match[2]);
+  if (metadata.taskId) return content;
+  lines[lineIndex] = `${match[1]}${match[2]} ^if-${taskId.toLowerCase()}${match[3]}`;
+  return lines.join("\n");
+}
+
+export function assertUniqueTaskIds(tasks: DailyTask[]): void {
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    if (!task.taskId) continue;
+    if (seen.has(task.taskId)) throw new DuplicateTaskIdError(task.taskId);
+    seen.add(task.taskId);
+  }
+}
+
+function normalizedTaskText(task: Pick<DailyTask, "text"> | string): string {
+  const text = typeof task === "string" ? task : task.text;
+  return parseTaskMetadata(text).content;
+}
+
+function taskOccurrence(tasks: DailyTask[], target: DailyTask): number {
+  return tasks
+    .filter((task) => task.parentId === target.parentId && normalizedTaskText(task) === normalizedTaskText(target))
+    .sort((a, b) => a.lineNumber - b.lineNumber)
+    .findIndex((task) => task.lineNumber === target.lineNumber);
 }
 
 /** Build a locator that remains useful when line numbers shift after edits. */
@@ -346,53 +408,64 @@ export function createTaskLocator(
 
   return {
     lineNumber: task.lineNumber,
-    text: parseTaskMetadata(task.text).content,
+    text: normalizedTaskText(task),
     indent: task.indent,
-    parentText: parent ? parseTaskMetadata(parent.text).content : null,
+    indentLevel: task.indentLevel,
+    parentText: parent ? normalizedTaskText(parent) : null,
+    parentOccurrence: parent ? taskOccurrence(tasks, parent) : null,
+    occurrence: taskOccurrence(tasks, task),
+    taskId: task.taskId,
   };
 }
 
-/** Resolve an exact locator first, then the nearest matching task after edits. */
+/** Resolve a task strictly by taskId, or by exact legacy locator without nearest fallback. */
 export function locateTask(
   tasks: DailyTask[],
   locator: DailyTaskLocator
 ): DailyTask | undefined {
+  if (locator.taskId) {
+    const matches = tasks.filter((task) => task.taskId === locator.taskId);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
   const byId = new Map(tasks.map((task) => [task.id, task]));
-  const locatorText = parseTaskMetadata(locator.text).content;
+  const locatorText = normalizedTaskText(locator.text);
   const locatorParentText = locator.parentText === null
     ? null
-    : parseTaskMetadata(locator.parentText).content;
+    : normalizedTaskText(locator.parentText);
+  const locatorLevel = typeof locator.indentLevel === "number"
+    ? locator.indentLevel
+    : calcIndent(locator.indent).level;
   const matchesParent = (task: DailyTask) => {
     if (locatorParentText === null) return task.parentId === null;
     const parent = task.parentId === null ? undefined : byId.get(task.parentId);
-    return parent
-      ? parseTaskMetadata(parent.text).content === locatorParentText
-      : false;
+    if (!parent || normalizedTaskText(parent) !== locatorParentText) return false;
+    if (typeof locator.parentOccurrence === "number") {
+      return taskOccurrence(tasks, parent) === locator.parentOccurrence;
+    }
+    return true;
   };
-  const matchesText = (task: DailyTask) =>
-    parseTaskMetadata(task.text).content === locatorText;
+  const matchesText = (task: DailyTask) => normalizedTaskText(task) === locatorText;
 
-  const exactLine = tasks.find(
-    (task) =>
-      task.lineNumber === locator.lineNumber &&
-      matchesText(task) &&
-      task.indent === locator.indent &&
-      matchesParent(task)
-  );
-  if (exactLine) return exactLine;
-
-  return tasks
-    .filter(
+  if (typeof locator.occurrence !== "number") {
+    // Backward-compatible legacy locator: exact original line only, no nearest fallback.
+    return tasks.find(
       (task) =>
+        task.lineNumber === locator.lineNumber &&
         matchesText(task) &&
-        task.indent === locator.indent &&
+        task.indentLevel === locatorLevel &&
         matchesParent(task)
-    )
-    .sort(
-      (a, b) =>
-        Math.abs(a.lineNumber - locator.lineNumber) -
-        Math.abs(b.lineNumber - locator.lineNumber)
-    )[0];
+    );
+  }
+
+  const matches = tasks.filter(
+    (task) =>
+      matchesText(task) &&
+      task.indentLevel === locatorLevel &&
+      matchesParent(task) &&
+      taskOccurrence(tasks, task) === locator.occurrence
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Assign parentId to each task based on indentLevel */
