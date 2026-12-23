@@ -97,9 +97,16 @@ test("same-origin checks reject cross-site unlock and mutations", async ({ reque
   });
   expect(unlock.status()).toBe(200);
 
-  const crossMutation = await request.post("/api/daily", {
+  const crossMutation = await request.post("/api/operations", {
     headers: { Origin: "http://evil.example" },
-    data: { date: "2026-01-01" },
+    data: {
+      operationId: "38a7ac32-800e-4ac3-b328-9610214c2565",
+      kind: "createDaily",
+      targetDate: "2026-07-01",
+      targetId: null,
+      baseRevision: null,
+      payload: {},
+    },
   });
   expect(crossMutation.status()).toBe(403);
 });
