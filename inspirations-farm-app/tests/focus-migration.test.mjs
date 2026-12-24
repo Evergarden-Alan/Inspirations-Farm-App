@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  clearFocusTimerState,
   createFocusTimerState,
   isFocusOwner,
   migrateFocusTimerState,
+  readFocusTimerStorage,
+  saveFocusTimerState,
   takeOverFocusTimer,
   FOCUS_TIMER_CHANNEL,
 } from "../src/lib/focus-timer-state.ts";
@@ -81,4 +84,47 @@ test("v2 migration refuses a surviving same-name task without a stable taskId", 
   };
   assert.equal(migrateFocusTimerState(v2, deletedFirst), null);
   assert.equal(legacyTasks.filter((task) => task.taskId === null).length, 3);
+});
+
+test("v3 cross-day focus record survives reads without tasks and clears only its session", () => {
+  const store = new Map();
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  globalThis.window = {};
+  globalThis.localStorage = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  try {
+    const tasks = parseTasks(content);
+    const state = createFocusTimerState(
+      {
+        date: "2026-07-01",
+        path: "Journal/Daily/2026-07-01.md",
+        task: createTaskLocator(tasks[0], tasks),
+        sessions: [{ taskLocator: createTaskLocator(tasks[0], tasks), baseDurationSeconds: 0 }],
+      },
+      1000,
+      "session-cross-day",
+      "tab-a",
+    );
+    saveFocusTimerState(state);
+    const reading = readFocusTimerStorage(undefined);
+    assert.equal(reading.kind, "ok");
+    if (reading.kind === "ok") {
+      assert.equal(reading.state.date, "2026-07-01");
+      assert.equal(reading.state.sessionId, "session-cross-day");
+      assert.equal(reading.state.sessions[0].elapsedSeconds, 0);
+    }
+    clearFocusTimerState("other-session");
+    assert.equal(readFocusTimerStorage(undefined).kind, "ok");
+    clearFocusTimerState("session-cross-day");
+    assert.equal(readFocusTimerStorage(undefined).kind, "empty");
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
 });

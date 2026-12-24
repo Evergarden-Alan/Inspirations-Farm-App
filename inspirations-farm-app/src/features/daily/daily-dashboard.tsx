@@ -48,6 +48,7 @@ import { toast } from "@/components/app-shell/toast";
 import type { OperationKind } from "@/lib/operation-engine";
 import {
   errorDaySnapshot,
+  expectedDailyPath,
   isReadySnapshotFor,
   loadingDaySnapshot,
   responseToDaySnapshot,
@@ -184,7 +185,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const [focusRecovery, setFocusRecovery] = useState<FocusRecovery | null>(null);
-  const recoveryCheckedRef = useRef(false);
+  const focusSessionRef = useRef<FocusSession | null>(null);
   const [sourceId] = useState(createSourceId);
   const [tabOwnerId] = useState(getTabOwnerId);
   const gateRef = useRef(createRequestGate());
@@ -317,45 +318,64 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     dateRef.current = date;
   }, [date]);
 
-  // ── Check for active timer on mount ─────────────────
   useEffect(() => {
-    if (recoveryCheckedRef.current) return;
-    if (snapshot.status !== "ready" || !snapshot.tasks || !snapshot.path) return;
-    recoveryCheckedRef.current = true;
+    focusSessionRef.current = focusSession;
+  }, [focusSession]);
 
+  // ── Recover focus state whenever the visible day snapshot changes ──
+  useEffect(() => {
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-    const storage = readFocusTimerStorage(snapshot.tasks);
-    if (storage.kind === "needs-resolution") {
-      recoveryTimer = setTimeout(() => setFocusRecovery({ kind: "needs-resolution" }), 0);
-    } else if (storage.kind === "ok") {
-      const stored = storage.state;
-      if (stored.date !== date || stored.path !== snapshot.path) {
-        recoveryTimer = setTimeout(
-          () => setFocusRecovery({ kind: "state", state: stored, otherDay: true }),
-          0
-        );
-      } else {
-        const activeTask = locateTask(snapshot.tasks, stored.task);
-        if (!activeTask) {
-          recoveryTimer = setTimeout(() => setFocusRecovery({ kind: "needs-resolution" }), 0);
-        } else {
-          const restored = fillMissingFocusBaselines(stored, snapshot.tasks);
-          if (restored !== stored) saveFocusTimerState(restored);
-          recoveryTimer = setTimeout(() => {
-            setFocusSession({
-              task: activeTask,
-              timer: restored,
-              targetLabels: getFocusTargetLabels(restored, snapshot.tasks!),
-            });
-            setFocusTimerOpen(true);
-          }, 0);
-        }
-      }
-    }
-    return () => {
+    const schedule = (update: () => void) => {
+      recoveryTimer = setTimeout(update, 0);
+    };
+    const cleanup = () => {
       if (recoveryTimer) clearTimeout(recoveryTimer);
     };
-  }, [date, snapshot.path, snapshot.status, snapshot.tasks]);
+
+    const storage = readFocusTimerStorage(snapshot.status === "ready" ? snapshot.tasks : undefined);
+    if (storage.kind === "empty") {
+      schedule(() => setFocusRecovery((current) => (current ? null : current)));
+      return cleanup;
+    }
+    if (storage.kind === "needs-resolution") {
+      schedule(() => setFocusRecovery({ kind: "needs-resolution" }));
+      return cleanup;
+    }
+    const stored = storage.state;
+    if (stored.date !== date || stored.path !== expectedDailyPath(date)) {
+      schedule(() => setFocusRecovery({ kind: "state", state: stored, otherDay: true }));
+      return cleanup;
+    }
+    if (snapshot.status !== "ready" || !snapshot.tasks || !snapshot.path) return cleanup;
+    const activeTask = locateTask(snapshot.tasks, stored.task);
+    if (!activeTask) {
+      schedule(() => setFocusRecovery({ kind: "needs-resolution" }));
+      return cleanup;
+    }
+    const restored = fillMissingFocusBaselines(stored, snapshot.tasks);
+    if (restored !== stored) saveFocusTimerState(restored);
+    schedule(() => {
+      setFocusRecovery(null);
+      const existing = focusSessionRef.current;
+      if (existing?.timer.sessionId === restored.sessionId) {
+        if (existing.timer !== restored || existing.task.id !== activeTask.id) {
+          setFocusSession({
+            task: activeTask,
+            timer: restored,
+            targetLabels: getFocusTargetLabels(restored, snapshot.tasks!),
+          });
+        }
+        return;
+      }
+      setFocusSession({
+        task: activeTask,
+        timer: restored,
+        targetLabels: getFocusTargetLabels(restored, snapshot.tasks!),
+      });
+      setFocusTimerOpen(true);
+    });
+    return cleanup;
+  }, [date, snapshot.date, snapshot.path, snapshot.status, snapshot.tasks]);
 
   function publishDaily(targetDate: string, content: string, sha: string, path: string): boolean {
     if (targetDate !== dateRef.current) return false;
@@ -459,8 +479,6 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     setDeleteConfirmFor(null);
     setDeletingTaskId(null);
     setTaskMenuFor(null);
-    setFocusSession(null);
-    setFocusTimerOpen(false);
     commitSnapshot(loadingDaySnapshot(date));
     void loadDay(date);
   }, [date, commitSnapshot, loadDay]);
@@ -1043,8 +1061,40 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     </div>
   ) : null;
 
+  const focusTimerModal = (
+    <AnimatePresence>
+      {focusTimerOpen && focusSession && (
+        <FocusTimer
+          key={focusSession.timer.sessionId}
+          task={focusSession.task}
+          targetLabels={focusSession.targetLabels}
+          initialState={focusSession.timer}
+          onTimerStateChange={(timer) => {
+            setFocusSession((current) => current?.timer.sessionId === timer.sessionId
+              ? { ...current, timer }
+              : current);
+          }}
+          onComplete={handleSaveFocusSession}
+          onFinished={() => {
+            setFocusTimerOpen(false);
+            setFocusSession(null);
+          }}
+          onClose={() => {
+            setFocusTimerOpen(false);
+          }}
+          onAbort={() => {
+            setErrorForDate(focusSession.timer.date, null);
+            setFocusTimerOpen(false);
+            setFocusSession(null);
+          }}
+        />
+      )}
+    </AnimatePresence>
+  );
+
   if (snapshot.date === date && snapshot.status === "error") {
     return (
+      <>
       <Card className="farm-panel">
         <CardContent className="space-y-4 p-8 text-center">
           <div className="farm-section-icon mx-auto">
@@ -1080,11 +1130,14 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           </div>
         </CardContent>
       </Card>
+      {focusTimerModal}
+      </>
     );
   }
 
   if (snapshot.date === date && snapshot.status === "missing") {
     return (
+      <>
       <Card className="farm-panel">
         <CardContent className="space-y-5 p-8 text-center">
           <div className="farm-section-icon mx-auto">
@@ -1106,11 +1159,14 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           </Button>
         </CardContent>
       </Card>
+      {focusTimerModal}
+      </>
     );
   }
 
   if (!isReadySnapshotFor(snapshot, date)) {
     return (
+      <>
       <Card className="farm-panel">
         <CardContent className="space-y-3 p-8 text-center text-sm text-[var(--farm-muted)]">
           {focusRecoveryNotice}
@@ -1119,6 +1175,8 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           <p>{date} · 正在翻开今天的日程...</p>
         </CardContent>
       </Card>
+      {focusTimerModal}
+      </>
     );
   }
 
@@ -1133,6 +1191,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     : undefined;
 
   return (
+    <>
     <Card className="farm-panel">
       <CardHeader className="pb-4 pt-1">
         <div className="flex items-center justify-between gap-4">
@@ -1519,36 +1578,8 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           />
         </div>
       </CardContent>
-
-      {/* Focus Timer Modal */}
-      <AnimatePresence>
-        {focusTimerOpen && focusSession && (
-          <FocusTimer
-            key={focusSession.timer.sessionId}
-            task={focusSession.task}
-            targetLabels={focusSession.targetLabels}
-            initialState={focusSession.timer}
-            onTimerStateChange={(timer) => {
-              setFocusSession((current) => current?.timer.sessionId === timer.sessionId
-                ? { ...current, timer }
-                : current);
-            }}
-            onComplete={handleSaveFocusSession}
-            onFinished={() => {
-              setFocusTimerOpen(false);
-              setFocusSession(null);
-            }}
-            onClose={() => {
-              setFocusTimerOpen(false);
-            }}
-            onAbort={() => {
-              setErrorForDate(focusSession.timer.date, null);
-              setFocusTimerOpen(false);
-              setFocusSession(null);
-            }}
-          />
-        )}
-      </AnimatePresence>
     </Card>
+    {focusTimerModal}
+    </>
   );
 }

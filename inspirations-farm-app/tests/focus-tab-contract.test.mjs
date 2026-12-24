@@ -23,3 +23,20 @@ test("daily dashboard preserves cross-day focus and offers explicit continue/sav
   assert.match(daily, /clearFocusTimerState\(.*sessionId/);
   assert.ok(!/if \(stored\.date !== date \|\| stored\.path !== state\.path\) \{\s*clearFocusTimerState\(\)/.test(daily));
 });
+
+test("daily dashboard keeps focus session across date changes and reads cross-day recovery safely", () => {
+  const daily = read("../src/features/daily/daily-dashboard.tsx");
+  const dateEffect =
+    daily.match(/useEffect\(\(\) => \{[\s\S]*?loadedDateRef\.current[\s\S]*?\}, \[date, commitSnapshot, loadDay\]\);/)?.[0] ?? "";
+  assert.ok(dateEffect.length > 0, "date change effect not found");
+  assert.ok(!dateEffect.includes("setFocusSession(null)"));
+  assert.ok(!dateEffect.includes("setFocusTimerOpen(false)"));
+  assert.ok(!daily.includes("recoveryCheckedRef"));
+  assert.match(
+    daily,
+    /readFocusTimerStorage\(snapshot\.status === "ready" \? snapshot\.tasks : undefined\)/,
+  );
+  assert.match(daily, /expectedDailyPath\(date\)/);
+  assert.match(daily, /responseToDaySnapshot\(timer\.date/);
+  assert.match(daily, /targetDate: timer\.date/);
+});

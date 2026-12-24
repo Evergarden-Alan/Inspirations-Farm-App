@@ -478,3 +478,176 @@ test("R1 待核对操作按日期归属且不覆盖当前新日快照", async ({
   expect(statusRequests.some((url) => url.includes(`date=${today}`))).toBe(false);
   expect(operationBodies.filter((body) => body.kind === "addTask").length).toBe(2);
 });
+
+test("R1 旧日专注会话跨日保留并按原日期保存", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+  const ownerId = "f1-tab-owner";
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(seededTask).toBeTruthy();
+  const locator = {
+    lineNumber: seededTask.lineNumber,
+    text: seededTask.text,
+    indent: seededTask.indent,
+    indentLevel: seededTask.indentLevel,
+    parentText: null,
+    parentOccurrence: null,
+    occurrence: 0,
+    siblingCount: 1,
+    taskId: seededTask.taskId,
+  };
+  const focusState = {
+    version: 3,
+    sessionId: randomUUID(),
+    ownerId,
+    date: today,
+    path: seededDaily.path,
+    task: locator,
+    targetMode: "task",
+    sessions: [{ taskLocator: locator, elapsedSeconds: 120, baseDurationSeconds: 0 }],
+    activeSessionIndex: 0,
+    segmentStartedAt: 0,
+    segmentElapsedSeconds: 0,
+    isPaused: true,
+  };
+  await page.addInitScript(
+    ({ ownerId: seedOwnerId, focusState: seedFocusState }) => {
+      sessionStorage.setItem("farm_focus_tab_id", seedOwnerId);
+      localStorage.setItem("farm_focus_timer", JSON.stringify(seedFocusState));
+    },
+    { ownerId, focusState }
+  );
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  const nextSha = "8".repeat(40);
+  const nextPayload = readyPayload(nextDay, nextTask, nextSha);
+  let nextMode: "503" | "ready" = "503";
+  const dailyRequests: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    dailyRequests.push(date);
+    if (date === today) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dPayload),
+      });
+    }
+    if (date === nextDay) {
+      if (nextMode === "503") {
+        return route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: false, error: "503" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(nextPayload),
+      });
+    }
+    return route.continue();
+  });
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    if (body.kind === "saveFocusSession") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          state: "committed",
+          operationId: body.operationId,
+          result: {
+            path: seededDaily.path,
+            content: seededDaily.content,
+            sha: "9".repeat(40),
+            sessionId: (body.payload as { sessionId: string }).sessionId,
+          },
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: body.operationId }),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.getByRole("button", { name: "结束专注并保存" })).toBeVisible();
+
+  await page.clock.runFor(40_000);
+  const switchButton = page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` });
+  await expect(switchButton).toBeVisible();
+  await switchButton.evaluate((element) => (element as HTMLElement).click());
+  await expect(page.getByText("读取失败", { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(
+    await page.evaluate(() => {
+      const raw = localStorage.getItem("farm_focus_timer");
+      return raw ? (JSON.parse(raw) as { sessionId?: string }).sessionId : null;
+    })
+  ).toBe(focusState.sessionId);
+  const recoveryBanner = page
+    .getByRole("alert")
+    .filter({ hasText: `发现 ${today} 未保存的专注记录` });
+  await expect(recoveryBanner).toBeVisible();
+  await expect(recoveryBanner.getByRole("button", { name: "继续原日期计时" })).toBeVisible();
+  await expect(recoveryBanner.getByRole("button", { name: "保存到原日期" })).toBeVisible();
+  await expect(recoveryBanner.getByRole("button", { name: "丢弃" })).toBeVisible();
+
+  nextMode = "ready";
+  await page
+    .getByRole("button", { name: /重试/ })
+    .evaluate((element) => (element as HTMLElement).click());
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(
+    page.getByRole("alert").filter({ hasText: `发现 ${today} 未保存的专注记录` })
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "结束专注并保存" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const saveOperation = operationBodies[0];
+  expect(saveOperation.kind).toBe("saveFocusSession");
+  expect(saveOperation.targetDate).toBe(today);
+  expect(saveOperation.baseRevision).toBe(seededDaily.sha);
+  const savePayload = saveOperation.payload as {
+    sessionId: string;
+    sessions: Array<{ additionalSeconds: number }>;
+  };
+  expect(savePayload.sessionId).toBe(focusState.sessionId);
+  expect(savePayload.sessions[0].additionalSeconds).toBe(120);
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible();
+  await expect(page.locator("main").getByText(taskText, { exact: false })).toHaveCount(0);
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  expect(dailyRequests).toContain(today);
+});
