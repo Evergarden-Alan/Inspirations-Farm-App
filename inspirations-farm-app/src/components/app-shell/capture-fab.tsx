@@ -7,9 +7,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { apiOperation, AuthError } from "@/lib/api";
+import { apiOperation, AuthError, getOperationStatus } from "@/lib/api";
 import { toast } from "@/components/app-shell/toast";
 import { PriorityPicker, type Priority } from "@/components/priority-picker";
+import { PendingOperationNotice } from "@/components/pending-operation-notice";
+import { usePendingOperations, type OperationIntent } from "@/lib/use-pending-operations";
 
 /**
  * Floating Action Button — mobile only (hidden on lg+).
@@ -22,8 +24,20 @@ export function CaptureFab() {
   const [priority, setPriority] = useState<Priority>("p2");
   const [tags, setTags] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
+  const {
+    pendingOperations,
+    acquire,
+    markPending,
+    release,
+    clear,
+  } = usePendingOperations();
+  const pendingCreate = pendingOperations.some(
+    (operation) => operation.intentKey === "capture-inspiration"
+  );
+  const controlsDisabled = submitting || verifyingId !== null || pendingCreate;
 
   // Auto-dismiss error after 4s
   useEffect(() => {
@@ -49,7 +63,7 @@ export function CaptureFab() {
 
   async function handleSubmit() {
     const text = content.trim();
-    if (!text || submitting) return;
+    if (!text || submitting || verifyingId) return;
 
     const tagList = tags
       .split(/[,，]/)
@@ -64,15 +78,30 @@ export function CaptureFab() {
       setError("标签最多 10 个，且每个不超过 50 字符");
       return;
     }
+    const operation = acquire({
+      intentKey: "capture-inspiration",
+      kind: "createInspiration",
+      draft: content,
+    });
+    if (!operation) return;
 
     setSubmitting(true);
     setError(null);
     try {
-      const result = await apiOperation("createInspiration", {
-        content: text,
-        priority,
-        tags: tagList,
-      });
+      const result = await apiOperation(
+        "createInspiration",
+        {
+          content: text,
+          priority,
+          tags: tagList,
+        },
+        { operationId: operation.operationId }
+      );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
         setContent("");
         setPriority("p2");
@@ -81,22 +110,51 @@ export function CaptureFab() {
         toast.success("已种下灵感 🌱");
         window.dispatchEvent(new CustomEvent("inspiration:updated"));
         router.refresh();
-      } else if (result.state === "pending_verification") {
-        setError("结果待确认，请稍后刷新核对");
       } else {
         setError(result.error ?? "Failed to create");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleVerifyPending(operation: OperationIntent) {
+    if (submitting || verifyingId) return;
+    setVerifyingId(operation.operationId);
+    setError(null);
+    try {
+      const status = await getOperationStatus(operation.operationId);
+      if (status.state !== "committed") {
+        setError("结果仍未确认，请稍后重新核对");
+        return;
+      }
+      clear(operation.operationId);
+      if (operation.draft === null || content === operation.draft) {
+        setContent("");
+        setPriority("p2");
+        setTags("");
+      }
+      setOpen(false);
+      toast.success("已种下灵感 🌱");
+      window.dispatchEvent(new CustomEvent("inspiration:updated"));
+      router.refresh();
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("核对失败，请稍后重试");
+    } finally {
+      setVerifyingId(null);
     }
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      handleSubmit();
+      void handleSubmit();
     }
   }
 
@@ -178,14 +236,14 @@ export function CaptureFab() {
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                   className="farm-input min-h-[96px] resize-none rounded-2xl text-base leading-relaxed"
                 />
 
                 <PriorityPicker
                   value={priority}
                   onChange={setPriority}
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                 />
 
                 {/* Tags */}
@@ -193,9 +251,18 @@ export function CaptureFab() {
                   placeholder="标签, 逗号分隔"
                   value={tags}
                   onChange={(e) => setTags(e.target.value)}
-                  disabled={submitting}
+                  disabled={controlsDisabled}
                   className="farm-input h-10 text-sm"
                 />
+
+                {pendingOperations.map((operation) => (
+                  <PendingOperationNotice
+                    key={operation.operationId}
+                    operation={operation}
+                    disabled={submitting || verifyingId !== null}
+                    onVerify={(record) => void handleVerifyPending(record)}
+                  />
+                ))}
 
                 {/* Error */}
                 <AnimatePresence>
@@ -214,8 +281,8 @@ export function CaptureFab() {
 
                 {/* Submit */}
                 <Button
-                  onClick={handleSubmit}
-                  disabled={submitting || !content.trim()}
+                  onClick={() => void handleSubmit()}
+                  disabled={controlsDisabled || !content.trim()}
                   className="farm-primary-button h-12 w-full text-sm font-medium"
                 >
                   {!submitting && <Sprout className="size-4" />}

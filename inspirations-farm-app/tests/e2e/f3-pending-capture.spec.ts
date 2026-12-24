@@ -366,3 +366,94 @@ test("R3 图片附加待核对保留目标且不重复上传", async ({ page }) 
   await expect(page.getByText(savedNote, { exact: false })).toBeVisible({ timeout: 15_000 });
   expect(operationBodies.length).toBe(1);
 });
+
+test("R3 灵感快速捕获待核对保留草稿且重复提交不换 ID", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const draft = `quick-idea-${suffix}`;
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  await login(page.request);
+
+  await page.route(/\/api\/daily\?date=/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dailyNotesPayload(today, [])),
+    })
+  );
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        state: "pending_verification",
+        operationId: body.operationId,
+      }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const attempt = statusUrls.length;
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: attempt === 1 ? "pending_verification" : "committed",
+        operationId,
+        revision: attempt === 1 ? null : "e".repeat(40),
+      }),
+    });
+  });
+
+  await page.goto("/jottings");
+  const fab = page.getByRole("button", { name: "添加灵感" });
+  await expect(fab).toBeVisible({ timeout: 15_000 });
+  await fab.click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer).toBeVisible();
+  const textarea = drawer.getByPlaceholder("此刻有什么灵感...");
+  await textarea.fill(draft);
+  await drawer.getByRole("button", { name: "种下灵感" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+
+  const notice = drawer.getByRole("alert").filter({ hasText: "结果待确认" });
+  await expect(notice).toBeVisible();
+  await expect(textarea).toHaveValue(draft);
+  await expect(textarea).toBeDisabled();
+  expect(operationBodies[0].kind).toBe("createInspiration");
+  expect(operationBodies[0].operationId).toBeTruthy();
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+
+  await textarea.evaluate((element) => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })
+    );
+  });
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(drawer.getByText("结果仍未确认，请稍后重新核对")).toBeVisible();
+  await expect(notice).toBeVisible();
+
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(2);
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(statusUrls[0]).toBe(statusUrls[1]);
+  expect(statusUrls[0]).toContain(String(operationBodies[0].operationId));
+  expect(operationBodies.length).toBe(1);
+});
