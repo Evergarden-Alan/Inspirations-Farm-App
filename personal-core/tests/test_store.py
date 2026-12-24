@@ -1,7 +1,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3, tempfile, unittest
-from farm_core.store import initialize, connect, StoreError, DB
+from farm_core.store import initialize, connect, StoreError, DB, VERSION, SCHEMAS
 
 class StoreTests(unittest.TestCase):
     def setUp(self):
@@ -18,7 +18,7 @@ class StoreTests(unittest.TestCase):
         initialize(self.root)
         initialize(self.root)
         with closing(connect(self.root)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (VERSION,))
             self.assertEqual(db.execute('PRAGMA foreign_keys').fetchone(), (1,))
             self.assertEqual(db.execute('SELECT * FROM core_meta').fetchall(), [('format','farm-core')])
             with self.assertRaises(sqlite3.OperationalError):
@@ -37,10 +37,10 @@ class StoreTests(unittest.TestCase):
     def test_refuse_newer_or_incomplete(self):
         initialize(self.root)
         with closing(sqlite3.connect(self.root / DB)) as db:
-            db.execute('PRAGMA user_version=2')
+            db.execute(f'PRAGMA user_version={VERSION + 1}')
             with self.assertRaises(StoreError):
                 initialize(self.root)
-            db.execute('PRAGMA user_version=1')
+            db.execute(f'PRAGMA user_version={VERSION}')
             db.execute('DROP TABLE core_meta')
         with self.assertRaises(StoreError):
             connect(self.root)

@@ -5,9 +5,21 @@ import sqlite3
 
 DB = 'core.sqlite3'
 APP = 0x4641524D
-VERSION = 1
+VERSION = 2
 V1 = ("CREATE TABLE core_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
       "INSERT INTO core_meta VALUES ('format','farm-core')")
+V2 = (
+    'CREATE TABLE schedule_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), rev INTEGER NOT NULL CHECK(rev>=0))',
+    'INSERT INTO schedule_state VALUES(1,0)',
+    'CREATE TABLE schedule_rule (rule_id TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0), effective_from TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(rule_id,version))',
+    'CREATE INDEX rule_effective ON schedule_rule(rule_id,effective_from,version)',
+    "CREATE TABLE schedule_exception (rule_id TEXT NOT NULL, local_day TEXT NOT NULL, slot_id TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('cancel','override')), payload TEXT, origin_version INTEGER NOT NULL, PRIMARY KEY(rule_id,local_day,slot_id), FOREIGN KEY(rule_id,origin_version) REFERENCES schedule_rule(rule_id,version), CHECK((action='cancel' AND payload IS NULL) OR (action='override' AND payload IS NOT NULL)))",
+    'CREATE TABLE schedule_receipt (operation_id TEXT PRIMARY KEY NOT NULL, request_digest TEXT NOT NULL, applied_rev INTEGER NOT NULL UNIQUE, rule_id TEXT NOT NULL, action TEXT NOT NULL, applied_at_utc TEXT NOT NULL)',
+)
+SCHEMAS = {
+    1: V1,
+    2: V1 + V2,
+}
 
 class StoreError(Exception):
     pass
@@ -45,21 +57,31 @@ def _open(path, mode, timeout):
         db.close()
         raise
 
-def _verify(db):
+def verify_version(db, version):
     if db.execute('PRAGMA application_id').fetchone() != (APP,):
         raise StoreError('wrong_application')
-    if db.execute('PRAGMA user_version').fetchone() != (VERSION,):
+    if db.execute('PRAGMA user_version').fetchone() != (version,):
+        raise StoreError('unsupported_version')
+    if version not in SCHEMAS:
         raise StoreError('unsupported_version')
     schema = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='core_meta'").fetchone()
     if schema != (V1[0],):
         raise StoreError('wrong_schema')
     if db.execute("SELECT value FROM core_meta WHERE key='format'").fetchall() != [('farm-core',)]:
         raise StoreError('missing_format')
+    if version >= 2:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        required = {'core_meta', 'schedule_state', 'schedule_rule', 'schedule_exception', 'schedule_receipt'}
+        if not required.issubset(tables):
+            raise StoreError('wrong_schema')
 
-def connect(root: Path, *, writable=False, timeout=1.0):
+def _verify(db):
+    verify_version(db, VERSION)
+
+def connect(root: Path, *, writable=False, timeout=1.0, version=None):
     db = _open(_db_path(root), 'rw' if writable else 'ro', timeout)
     try:
-        _verify(db)
+        verify_version(db, version if version is not None else VERSION)
         return db
     except BaseException:
         db.close()
@@ -77,7 +99,7 @@ def initialize(root: Path):
     with closing(_open(path, 'rw', 1.0)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            for statement in V1:
+            for statement in SCHEMAS[VERSION]:
                 db.execute(statement)
             db.execute(f'PRAGMA application_id={APP}')
             db.execute(f'PRAGMA user_version={VERSION}')

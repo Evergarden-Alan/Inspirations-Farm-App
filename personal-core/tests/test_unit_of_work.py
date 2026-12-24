@@ -34,7 +34,7 @@ class TransactionTests(unittest.TestCase):
     def test_failed_initial_migration_publishes_no_version(self):
         root = self.root / 'another'
         root.mkdir(mode=0o700)
-        with patch('farm_core.store.V1', ('CREATE TABLE partial(i)', 'INVALID SQL')):
+        with patch.dict('farm_core.store.SCHEMAS', {2: ('CREATE TABLE partial(i)', 'INVALID SQL')}):
             with self.assertRaises(sqlite3.Error):
                 initialize(root)
         with closing(sqlite3.connect(root / DB)) as db:

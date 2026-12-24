@@ -24,10 +24,10 @@ class Health(unittest.TestCase):
             root=Path(tmp).resolve()
             initialize(root)
             with closing(sqlite3.connect(root / DB)) as db:
-                db.execute('PRAGMA user_version=2')
+                db.execute(f'PRAGMA user_version={VERSION + 1}')
             self.assertEqual(readiness(root),(503,{'status':'unavailable'}))
             with closing(sqlite3.connect(root / DB)) as db:
-                db.execute('PRAGMA user_version=1')
+                db.execute(f'PRAGMA user_version={VERSION}')
                 db.execute('PRAGMA application_id=0')
             self.assertEqual(readiness(root),(503,{'status':'unavailable'}))
 
