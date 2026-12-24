@@ -29,12 +29,13 @@ import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 function dayOf(date: Date): string {
+  const shifted = new Date(date.getTime() - 4 * 3600 * 1000);
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(date);
+  }).format(shifted);
 }
 
 function notesPayload(date: string, notes: Array<{ time: string; text: string }> = []) {

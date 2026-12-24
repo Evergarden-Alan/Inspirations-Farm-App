@@ -31,6 +31,9 @@ import {
 import { projectToday } from "@/features/daily/today-projection";
 import { candidateKey, isSnoozed, rankCandidates } from "@/features/daily/next-action";
 import { NextActionCard } from "@/features/daily/next-action-card";
+import { FixedAgenda } from "@/features/daily/fixed-agenda";
+import { useTodayExtras } from "@/features/daily/use-today-extras";
+import { selectAgenda } from "@/features/daily/agenda-action";
 import {
   clearFocusTimerState,
   createFocusTimerState,
@@ -61,6 +64,7 @@ import {
 interface DailyDashboardProps {
   initialDate?: string;
   initialSnapshot?: DaySnapshot;
+  extrasEnabled?: boolean;
 }
 
 interface PendingOperationRecord {
@@ -162,13 +166,14 @@ function currentTimeMs(): number {
   return Date.now();
 }
 
-export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardProps = {}) {
+export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = false }: DailyDashboardProps = {}) {
   const {
     viewDate: date,
     currentLogicalDate,
     switchToDate,
     switchToCurrentDate,
   } = useLogicalDay();
+
   const initialSnapshotForView = (() => {
     const matchesView =
       (initialDate === undefined || initialDate === date) &&
@@ -196,6 +201,18 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const [snoozedByDate, setSnoozedByDate] = useState<Record<string, Record<string, { snoozedUntil: number }>>>({});
   const [candidateChoice, setCandidateChoice] = useState<Record<string, string | null>>({});
   const [clockMs, setClockMs] = useState<number>(() => Date.now());
+  const [extrasRefreshKey, setExtrasRefreshKey] = useState(0);
+  const extrasState = useTodayExtras(extrasEnabled, date, extrasRefreshKey);
+  const agendaSelection = extrasState.status === "ready" || extrasState.status === "partial"
+    ? selectAgenda(
+        clockMs,
+        extrasState.data.slots.map((slot) => ({
+          key: `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}`,
+          start: Date.parse(slot.startsAt),
+          end: slot.endsAt ? Date.parse(slot.endsAt) : null,
+        }))
+      )
+    : null;
   const focusSessionRef = useRef<FocusSession | null>(null);
   const [sourceId] = useState(createSourceId);
   const [tabOwnerId] = useState(getTabOwnerId);
@@ -349,6 +366,14 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   useEffect(() => {
     const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    function onScheduleUpdated() {
+      setExtrasRefreshKey((value) => value + 1);
+    }
+    window.addEventListener("farm:schedule-updated", onScheduleUpdated);
+    return () => window.removeEventListener("farm:schedule-updated", onScheduleUpdated);
   }, []);
 
   // ── Recover focus state whenever the visible day snapshot changes ──
@@ -1371,7 +1396,29 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             title: focusSession.task.displayText || recoveredTask(focusSession.timer).displayText,
             reason: "专注会话仍在进行，可回到原计时器继续。",
           }
-        : currentCandidate
+        : agendaSelection?.kind === "overlap"
+          ? {
+              kind: "overlap" as const,
+              title: agendaSelection.items.map((item) => item.key.split(":")[1] ?? item.key).join(" / "),
+              reason: "当前有多项固定安排重叠，请在固定安排中查看。",
+            }
+          : agendaSelection?.kind === "current"
+            ? {
+                kind: "appointment" as const,
+                title: extrasState.status === "ready" || extrasState.status === "partial"
+                  ? extrasState.data.slots.find((slot) => `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}` === agendaSelection.items[0].key)?.title ?? "固定安排"
+                  : "固定安排",
+                reason: "当前固定安排进行中。",
+              }
+            : agendaSelection?.kind === "upcoming"
+              ? {
+                  kind: "appointment" as const,
+                  title: extrasState.status === "ready" || extrasState.status === "partial"
+                    ? extrasState.data.slots.find((slot) => `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}` === agendaSelection.items[0].key)?.title ?? "固定安排"
+                    : "固定安排",
+                  reason: `${agendaSelection.minutes} 分钟后开始。`,
+                }
+              : currentCandidate
           ? {
               kind: "candidate" as const,
               title: currentCandidate.row.task.displayText.replace(/🔄/g, "").trim(),
@@ -1409,6 +1456,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         if (currentCandidate) snoozeCandidate(currentCandidate.key);
       }}
     />
+    <FixedAgenda state={extrasState} viewDate={date} nowMs={clockMs} />
     <Card className="farm-panel">
       <CardHeader className="pb-4 pt-1">
         <div className="flex items-center justify-between gap-4">

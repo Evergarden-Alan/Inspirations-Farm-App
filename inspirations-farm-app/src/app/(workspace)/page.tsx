@@ -11,5 +11,7 @@ export default async function TodayPage() {
   const date = getRequestLogicalDate();
   const { daily } = await loadTodayWorkspace(date);
 
-  return <DailyDashboard initialSnapshot={daily} initialDate={date} />;
+  const extrasEnabled = process.env.FARM_EXTRAS_ENABLED === "1" && Boolean(process.env.FARM_CORE_BASE_URL);
+
+  return <DailyDashboard initialSnapshot={daily} initialDate={date} extrasEnabled={extrasEnabled} />;
 }

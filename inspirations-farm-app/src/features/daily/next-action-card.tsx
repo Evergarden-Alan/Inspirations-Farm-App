@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils";
 
 export type NextActionState =
   | { kind: "stale-day"; title: string; reason: string; currentDate: string }
+  | { kind: "appointment"; title: string; reason: string }
+  | { kind: "overlap"; title: string; reason: string }
   | { kind: "focus"; title: string; reason: string; actionLabel?: string }
   | { kind: "candidate"; title: string; reason: string; canSwap: boolean }
   | { kind: "empty"; title: string; reason: string }
@@ -83,7 +85,11 @@ export function NextActionCard({
           <span aria-hidden="true" className="farm-next-action-rule" />
           {state.kind === "stale-day"
             ? "已进入新的一天"
-            : state.kind === "focus"
+            : state.kind === "appointment"
+              ? "接下来"
+              : state.kind === "overlap"
+                ? "时间有重叠"
+                : state.kind === "focus"
             ? "正在专注"
             : state.kind === "candidate"
               ? "现在可以做"
