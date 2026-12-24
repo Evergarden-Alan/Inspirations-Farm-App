@@ -171,3 +171,52 @@ test("saveFocusSession rejects an id-less locator after the first duplicate sibl
     (e) => e instanceof OperationError && e.status === 409 && e.code === "TASK_NOT_FOUND",
   );
 });
+
+test("addTask accepts Obsidian block references without treating them as definitions", () => {
+  const referenceOnly = `# 当日日程\n- [ ] 旧任务 [[2026-08-10#^if-${id1}|原任务]]\n`;
+  const first = plan(
+    "addTask",
+    snap(referenceOnly),
+    base("addTask", { text: "新任务" }, { baseRevision: gitBlobOid(referenceOnly) }),
+  );
+  const updatedFirst = decode(first.additions[0]);
+  assert.ok(updatedFirst.includes(`[[2026-08-10#^if-${id1}|原任务]]`));
+  const tasksFirst = parseTasks(updatedFirst);
+  assert.equal(tasksFirst.find((task) => task.displayText.includes("旧任务"))?.taskId, null);
+  assert.match(tasksFirst.find((task) => task.displayText === "新任务")?.taskId, isoId);
+
+  const referenceAndOwn = `# 当日日程\n- [ ] 任务 [[2026-08-10#^if-${id1}|引用]] ^if-${id2}\n`;
+  const second = plan(
+    "addTask",
+    snap(referenceAndOwn),
+    base("addTask", { text: "第二任务" }, { baseRevision: gitBlobOid(referenceAndOwn) }),
+  );
+  const updatedSecond = decode(second.additions[0]);
+  const tasksSecond = parseTasks(updatedSecond);
+  assert.equal(tasksSecond.find((task) => task.displayText.includes("引用"))?.taskId, id2);
+  assert.match(tasksSecond.find((task) => task.displayText === "第二任务")?.taskId, isoId);
+});
+
+test("addTask allows a reference to an ID that also has a definition elsewhere in the same file", () => {
+  const content = `# 当日日程\n- [ ] 定义任务 ^if-${id1}\n- [ ] 引用任务 [[2026-08-10#^if-${id1}|原任务]]\n`;
+  const result = plan(
+    "addTask",
+    snap(content),
+    base("addTask", { text: "第三任务" }, { baseRevision: gitBlobOid(content) }),
+  );
+  const updated = decode(result.additions[0]);
+  assert.match(updated, new RegExp(`- \\[ \\] 定义任务 \\^if-${id1}`));
+  assert.ok(updated.includes(`[[2026-08-10#^if-${id1}|原任务]]`));
+});
+
+test("addTask text may contain a wiki block reference while still adding its own definition", () => {
+  const result = plan(
+    "addTask",
+    snap(),
+    base("addTask", { text: `参考 [[2026-08-10#^if-${id1}|原任务]]` }),
+  );
+  const updated = decode(result.additions[0]);
+  assert.ok(updated.includes(`[[2026-08-10#^if-${id1}|原任务]]`));
+  const added = parseTasks(updated).find((task) => task.displayText.includes("参考"));
+  assert.match(added.taskId, isoId);
+});

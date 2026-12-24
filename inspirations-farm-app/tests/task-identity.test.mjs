@@ -52,3 +52,30 @@ test("appendTaskIdAtLine preserves all existing task metadata", () => {
   assert.equal(out, `- [ ] 任务 #p1 ^if-${id1}`);
   assert.equal(parseTasks(out)[0].taskId, id1);
 });
+
+test("task block ID semantics shared with Hermes distinguish references from definitions", async () => {
+  const { readFileSync } = await import("node:fs");
+  const {
+    hasTaskIdDefinitionMarker,
+    isValidTaskIdDefinition,
+  } = await import("../src/lib/markdown-utils.ts");
+  const fixture = JSON.parse(
+    readFileSync(new URL("./fixtures/task-id-semantics.json", import.meta.url), "utf8")
+  );
+  for (const testCase of fixture.cases) {
+    assert.equal(
+      isValidTaskIdDefinition(testCase.line, testCase.taskId),
+      testCase.valid,
+      testCase.name
+    );
+    if (testCase.valid) {
+      const parsed = parseTasks(testCase.line)[0];
+      assert.equal(parsed?.taskId ?? null, testCase.taskId, testCase.name);
+    }
+  }
+  assert.equal(
+    hasTaskIdDefinitionMarker("- [ ] 引用 [[2026-08-10#^if-fa6d39d1-37af-4817-bfc3-d34f88515e19|原任务]]"),
+    false
+  );
+  assert.equal(hasTaskIdDefinitionMarker("- [ ] 任务 ^if-fa6d39d1-37af-4817-bfc3-d34f88515e19"), true);
+});

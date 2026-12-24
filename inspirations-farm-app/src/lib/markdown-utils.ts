@@ -79,6 +79,23 @@ export interface DailyTaskLocator {
 
 export const TASK_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+/** True for a task block-ID definition marker (` ^if-` at line start/after whitespace),
+ *  not for an Obsidian reference inside a wiki link (`[[note#^if-uuid|alias]]`). */
+export function hasTaskIdDefinitionMarker(text: string): boolean {
+  return /(?<!\S)\^if-/i.test(text);
+}
+
+/** Validate one task line's definition markers. References preceded by `#` inside
+ *  a wiki link are ignored; malformed, repeated, or non-trailing definitions fail. */
+export function isValidTaskIdDefinition(line: string, taskId: string | null): boolean {
+  const markers = line.match(/(?<!\S)\^if-/gi) ?? [];
+  if (!taskId) return markers.length === 0;
+  return (
+    markers.length === 1 &&
+    line.trimEnd().toLowerCase().endsWith(`^if-${taskId}`)
+  );
+}
+
 export class DuplicateTaskIdError extends Error {
   readonly code = "DUPLICATE_TASK_ID";
   constructor(taskId: string) {

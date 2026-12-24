@@ -17,10 +17,12 @@ import {
   assertUniqueTaskIds,
   DuplicateTaskIdError,
   extractTitle,
+  hasTaskIdDefinitionMarker,
   insertImageAfterDailyNote,
   insertIntoDailyNotesSection,
   insertIntoDailySection,
   insertSubtaskLine,
+  isValidTaskIdDefinition,
   locateTask,
   parseMarkdown,
   parseTasks,
@@ -130,7 +132,7 @@ function requireTaskText(value: unknown): string {
   if (/[\r\n]/.test(text)) {
     throw new OperationError(400, "INVALID_TASK_TEXT", "Task text must be a single line");
   }
-  if (/\^if-/i.test(text)) {
+  if (hasTaskIdDefinitionMarker(text)) {
     throw new OperationError(400, "INVALID_TASK_TEXT", "Task text contains a reserved task id marker");
   }
   return text;
@@ -149,11 +151,7 @@ function validateTaskContent(content: string): DailyTask[] {
   const lines = content.split("\n");
   for (const task of tasks) {
     const line = lines[task.lineNumber] ?? "";
-    const markers = line.match(/\^if-/gi) ?? [];
-    if (markers.length === 0) continue;
-    const valid = markers.length === 1 && Boolean(task.taskId) &&
-      line.trimEnd().toLowerCase().endsWith(`^if-${task.taskId}`);
-    if (!valid) {
+    if (!isValidTaskIdDefinition(line, task.taskId)) {
       throw new OperationError(409, "INVALID_TASK_ID", "Daily journal contains an invalid or repeated task id");
     }
   }

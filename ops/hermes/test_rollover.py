@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -84,6 +85,17 @@ class Rules(unittest.TestCase):
             prev = PREV.split('- **20:15**')[0] + '- **20:15** ' + text + '\n'
             with self.assertRaises(r.Stop):
                 r.prepare(DATE, prev, EMPTY, lambda _: selection(GROUP))
+
+    def test_shared_task_id_semantics_fixture(self):
+        fixture = json.loads((FIX.parent / 'task-id-semantics.json').read_text(encoding='utf-8'))
+        for case in fixture['cases']:
+            with self.subTest(case=case['name']):
+                if case['valid']:
+                    expected = f"^if-{case['taskId']}" if case['taskId'] else None
+                    self.assertEqual(r.block(case['line']), expected)
+                else:
+                    with self.assertRaises(r.Stop):
+                        r.block(case['line'])
 
     def test_ordinary_wikilink_to_block_is_not_a_block_definition(self):
         today = EMPTY + '[[2026-12-22#^if-fa6d39d1-37af-4817-bfc3-d34f88515e19]]\n'
