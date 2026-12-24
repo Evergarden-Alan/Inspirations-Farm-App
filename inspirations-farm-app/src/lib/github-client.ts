@@ -34,7 +34,8 @@ export function getConfig() {
     );
   }
 
-  return { pat, owner, repo };
+  const branch = process.env.REPO_BRANCH || "main";
+  return { pat, owner, repo, branch };
 }
 
 export class GitHubApiError extends Error {
@@ -111,6 +112,10 @@ async function readRequestWithPat<T>(
   let lastError: unknown;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (options.signal?.aborted) {
+      const reason = options.signal.reason;
+      throw reason instanceof Error ? reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    }
     recordGitHubRequest();
     const timeoutSignal = AbortSignal.timeout(readTimeoutMs());
     const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
@@ -130,6 +135,7 @@ async function readRequestWithPat<T>(
     } catch (error) {
       lastError = error;
       recordGitHubError(classifyReadError(error));
+      if (options.signal?.aborted) throw error;
       if (canRetry && attempt < attempts - 1) {
         await sleep(150 * Math.pow(2, attempt));
         continue;
@@ -141,11 +147,21 @@ async function readRequestWithPat<T>(
       try {
         return await parse(res);
       } catch (error) {
-        recordGitHubError(classifyReadError(error));
+        const category = classifyReadError(error);
+        recordGitHubError(category);
+        if (canRetry && attempt < attempts - 1 && (category === "timeout" || category === "network")) {
+          await sleep(150 * Math.pow(2, attempt));
+          continue;
+        }
         throw error;
       }
     }
 
+    try {
+      await res.body?.cancel();
+    } catch {
+      // Body already consumed/aborted; no content is logged.
+    }
     const error = githubResponseError(res);
     recordGitHubError(classifyReadError(error));
     if (error instanceof GitHubRateLimitError || error instanceof GitHubConflictError) throw error;

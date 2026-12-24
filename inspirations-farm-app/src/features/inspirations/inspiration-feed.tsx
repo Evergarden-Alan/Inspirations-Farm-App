@@ -59,6 +59,7 @@ interface Inspiration {
   tags: string[];
   content: string;
   patches?: { time: string; content: string }[];
+  parseError?: string;
 }
 
 interface InspirationFeedProps {
@@ -845,6 +846,7 @@ function InspirationCard({
   const [expanded, setExpanded] = useState(false);
   const [patchesExpanded, setPatchesExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const actionsDisabled = disabled || Boolean(item.parseError);
   const survival = getSurvivalLabel(item.createdAt);
   const survivalColor = getSurvivalColor(item.createdAt);
 
@@ -878,6 +880,12 @@ function InspirationCard({
             {item.priority?.toUpperCase() || "P2"}
           </span>
         </div>
+
+        {item.parseError && (
+          <p className="farm-alert-error px-3 py-2 text-xs" role="alert">
+            加载失败：该文件暂时无法读取，相关操作已禁用。
+          </p>
+        )}
 
         {/* Content preview with expand/collapse */}
         {item.content && (
@@ -973,21 +981,21 @@ function InspirationCard({
                 value={appendText}
                 onChange={(e) => onAppendTextChange(e.target.value)}
                 onKeyDown={handleAppendKeyDown}
-                disabled={disabled}
+                disabled={actionsDisabled}
                 rows={2}
                 className="farm-input w-full resize-none rounded-xl border px-3 py-2 text-sm placeholder:text-[var(--farm-muted)] disabled:opacity-50"
               />
               <div className="flex items-center justify-end gap-2">
                 <button
                   onClick={() => onAppendToggle(null)}
-                  disabled={disabled}
+                  disabled={actionsDisabled}
                   className="min-h-[44px] min-w-[44px] touch-manipulation rounded-lg px-3 py-1.5 text-xs text-[var(--farm-muted)] transition-colors hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)]"
                 >
                   取消
                 </button>
                 <button
                   onClick={() => onAppend(item)}
-                  disabled={disabled || !appendText.trim()}
+                  disabled={actionsDisabled || !appendText.trim()}
                   className="farm-primary-button min-h-[44px] min-w-[44px] touch-manipulation px-3 py-1.5 text-xs transition-colors disabled:opacity-40"
                 >
                   {disabled ? "追加中..." : "发送"}
@@ -1007,7 +1015,7 @@ function InspirationCard({
             {/* Push to daily */}
             <button
               onClick={() => onPush(item)}
-              disabled={disabled || pushing}
+              disabled={actionsDisabled || pushing}
               className={`flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg transition-all md:opacity-0 md:group-hover:opacity-100 touch-manipulation ${
                 pushing
                   ? "cursor-not-allowed bg-[var(--farm-paper-deep)] text-[var(--farm-muted)]"
@@ -1027,7 +1035,7 @@ function InspirationCard({
               onClick={() =>
                 appending ? onAppendToggle(null) : onAppendToggle(item)
               }
-              disabled={disabled}
+              disabled={actionsDisabled}
               className="flex min-h-[44px] min-w-[44px] touch-manipulation items-center justify-center rounded-lg text-[var(--farm-muted)] transition-all hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)] active:bg-[var(--farm-green-soft)] disabled:opacity-30 md:opacity-0 md:group-hover:opacity-100"
               title="追加记录"
             >
@@ -1037,7 +1045,7 @@ function InspirationCard({
             {/* Complete */}
             <button
               onClick={() => onComplete(item)}
-              disabled={disabled}
+              disabled={actionsDisabled}
               className="flex min-h-[44px] min-w-[44px] touch-manipulation items-center justify-center rounded-lg text-[var(--farm-muted)] transition-all hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)] active:bg-[var(--farm-green-soft)] disabled:opacity-30 md:opacity-0 md:group-hover:opacity-100"
               title="完成"
             >
@@ -1048,7 +1056,7 @@ function InspirationCard({
             <div className="relative">
               <button
                 onClick={() => setMenuOpen((v) => !v)}
-                disabled={disabled}
+                disabled={actionsDisabled}
                 className="flex min-h-[44px] min-w-[44px] touch-manipulation items-center justify-center rounded-lg text-[var(--farm-muted)] transition-all hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)] disabled:opacity-30 md:opacity-0 md:group-hover:opacity-100"
                 title="更多操作"
                 aria-expanded={menuOpen}
@@ -1082,7 +1090,7 @@ function InspirationCard({
                             })
                           );
                         }}
-                        disabled={disabled}
+                        disabled={actionsDisabled}
                         className="flex w-full touch-manipulation items-center gap-2 px-3 py-2 text-sm text-[var(--farm-ink)] transition-colors hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)]"
                       >
                         <Lightbulb className="w-4 h-4" />
@@ -1094,7 +1102,7 @@ function InspirationCard({
                           setMenuOpen(false);
                           onArchive(item);
                         }}
-                        disabled={disabled}
+                        disabled={actionsDisabled}
                         className="flex w-full touch-manipulation items-center gap-2 px-3 py-2 text-sm text-[var(--farm-ink)] transition-colors hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)]"
                       >
                         <Check className="w-4 h-4" />
@@ -1106,7 +1114,7 @@ function InspirationCard({
                           setMenuOpen(false);
                           onRequestPermanentDelete(item);
                         }}
-                        disabled={disabled}
+                        disabled={actionsDisabled}
                         className="flex w-full touch-manipulation items-center gap-2 px-3 py-2 text-sm text-[var(--farm-danger)] transition-colors hover:bg-[var(--farm-danger-bg)]"
                       >
                         <Trash2 className="w-4 h-4" />

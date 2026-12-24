@@ -105,9 +105,9 @@ function normalizeDateString(value: string): string {
 
 /** List files in the Inspirations/ directory */
 export async function listInspirations(): Promise<FileListItem[]> {
-  const { owner, repo } = getConfig();
+  const { owner, repo, branch } = getConfig();
   const items = await githubFetch<GitHubContentItem[]>(
-    `/repos/${owner}/${repo}/contents/Inspirations`
+    `/repos/${owner}/${repo}/contents/Inspirations?ref=${encodeURIComponent(branch)}`
   );
 
   return items
@@ -117,14 +117,14 @@ export async function listInspirations(): Promise<FileListItem[]> {
 
 /** Fetch and decode a single file's raw text content from the repo */
 export async function getFileContent(filePath: string, signal?: AbortSignal): Promise<string> {
-  const { owner, repo } = getConfig();
+  const { owner, repo, branch } = getConfig();
 
   if (filePath.includes("..") || filePath.startsWith("/")) {
     throw new Error(`Invalid file path: ${filePath}`);
   }
 
   const data = await githubFetch<{ content: string; encoding: string }>(
-    `/repos/${owner}/${repo}/contents/${filePath}`,
+    `/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`,
     signal ? { signal } : {},
   );
   if (data.encoding !== "base64") {
@@ -136,13 +136,13 @@ export async function getFileContent(filePath: string, signal?: AbortSignal): Pr
 /** Fetch a file's raw bytes (serves private-repo media to the app via the
  *  attachment proxy route). */
 export async function getRawFile(repoPath: string): Promise<ArrayBuffer> {
-  const { owner, repo } = getConfig();
+  const { owner, repo, branch } = getConfig();
 
   if (repoPath.includes("..") || repoPath.startsWith("/")) {
     throw new Error(`Invalid file path: ${repoPath}`);
   }
 
-  return githubFetchRaw(`/repos/${owner}/${repo}/contents/${repoPath}`);
+  return githubFetchRaw(`/repos/${owner}/${repo}/contents/${repoPath}?ref=${encodeURIComponent(branch)}`);
 }
 
 export function parseInspirationFile(
@@ -200,20 +200,22 @@ async function withTimeout<T>(
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      timedOut = true;
       const error = Object.assign(new Error("Read timed out"), { name: "TimeoutError" });
       controller.abort(error);
       reject(error);
     }, milliseconds);
   });
   const operation = Promise.resolve().then(() => start(controller.signal));
+  operation.catch(() => undefined);
   try {
     return await Promise.race([operation, timeout]);
   } finally {
     if (timer) clearTimeout(timer);
-    controller.abort();
-    await operation.catch(() => undefined);
+    if (!timedOut) controller.abort();
   }
 }
 
@@ -283,7 +285,7 @@ export async function listInspirationsWithContent(
 
 /** Get or check existence of the daily journal for a given date */
 export async function getDailyJournal(date: string): Promise<DailyJournal> {
-  const { owner, repo } = getConfig();
+  const { owner, repo, branch } = getConfig();
   const filePath = `Journal/Daily/${date}.md`;
 
   try {
@@ -291,7 +293,7 @@ export async function getDailyJournal(date: string): Promise<DailyJournal> {
       sha: string;
       content: string;
       encoding: string;
-    }>(`/repos/${owner}/${repo}/contents/${filePath}`);
+    }>(`/repos/${owner}/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`);
 
     if (data.encoding !== "base64") {
       throw new Error(`Unexpected encoding: ${data.encoding}`);

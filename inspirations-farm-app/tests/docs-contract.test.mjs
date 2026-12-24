@@ -52,4 +52,8 @@ test("CLAUDE and CI reflect the phase 0-4 architecture", () => {
   assert.match(ci, /run lint/);
   assert.match(ci, /run build/);
   assert.match(ci, /unittest discover -s ops\/hermes/);
+  assert.match(ci, /permissions:\n  contents: read/);
+  assert.match(ci, /actions\/checkout@[0-9a-f]{40}/);
+  assert.match(ci, /actions\/setup-node@[0-9a-f]{40}/);
+  assert.match(ci, /actions\/setup-python@[0-9a-f]{40}/);
 });

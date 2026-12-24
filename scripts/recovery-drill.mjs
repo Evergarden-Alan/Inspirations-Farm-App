@@ -7,7 +7,7 @@ import path from "node:path";
 import { parseDailyNotes, parseTasks, stripHeading, transformWikilinkImages } from "../inspirations-farm-app/src/lib/markdown-utils.ts";
 import { parseInspirationFile } from "../inspirations-farm-app/src/lib/github.ts";
 
-const ALLOWED_DIRS = ["Journal", "Inspirations", "Assets", "Templates"];
+const ALLOWED_PATHS = ["Journal/Daily", "Inspirations", "Assets/Sources", "Templates"];
 const SECRET_SENTINEL = "PRIVATE_SECRET_SHOULD_NOT_APPEAR";
 
 function writeVault(vault) {
@@ -51,13 +51,19 @@ tags:
   writeFileSync(path.join(vault, "Inspirations/2026-12-24-120000.md"), inspiration, "utf8");
   writeFileSync(path.join(vault, "Assets/Sources/Pasted image 20261224120000.png"), png);
   writeFileSync(path.join(vault, "Templates/Diary_Template.md"), "---\ndate: {{date}}\n---\n# 当日日程\n", "utf8");
+  mkdirSync(path.join(vault, "Journal/Private"), { recursive: true });
+  writeFileSync(path.join(vault, "Journal/Private/private.md"), SECRET_SENTINEL, "utf8");
+  mkdirSync(path.join(vault, "Assets/Other"), { recursive: true });
+  writeFileSync(path.join(vault, "Assets/Other/private.txt"), SECRET_SENTINEL, "utf8");
   return { daily, inspiration, png };
 }
 
 function copyAllowedVault(source, destination) {
   mkdirSync(destination, { recursive: true });
-  for (const dir of ALLOWED_DIRS) {
-    cpSync(path.join(source, dir), path.join(destination, dir), { recursive: true });
+  for (const relative of ALLOWED_PATHS) {
+    const target = path.join(destination, relative);
+    mkdirSync(path.dirname(target), { recursive: true });
+    cpSync(path.join(source, relative), target, { recursive: true });
   }
 }
 

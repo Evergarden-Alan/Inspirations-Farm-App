@@ -34,3 +34,11 @@ test("application has no built-in scheduler or model dependency in baseline", ()
   assert.match(read("../../ops/hermes/test_rollover.py"), /provider_failure/);
   assert.match(read("../../ops/hermes/farm_rollover.py"), /OPENCODE_GO_API_KEY|模型配置不可用/);
 });
+
+test("recovery drill copies exact documented vault paths only", () => {
+  const script = read("../../scripts/recovery-drill.mjs");
+  assert.match(script, /"Journal\/Daily"/);
+  assert.match(script, /"Assets\/Sources"/);
+  assert.match(script, /Journal\/Private/);
+  assert.match(script, /Assets\/Other/);
+});

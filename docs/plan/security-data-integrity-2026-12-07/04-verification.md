@@ -478,23 +478,25 @@ V2 侧交叉记录见 `docs/plan/inspirations-farm-v2/2026-12-24-s3-verification
   - 灵感读取有界并发（默认 8）、单文件超时与失败隔离：passed（`read-scaling.test.mjs` 验证并发上限 3/默认 8、超时 `Read timed out`、单文件 `Load failed:*` 不拖垮其他项；`withTimeout` 超时会 abort 底层读取并等待其结束再释放 worker 槽位）
   - 只对安全 GET 有限重试、POST 不重试、超时边界与不记录响应正文：passed（`github-read-retry.test.mjs`：GET 503 重试一次成功、GET 404 不重试、POST 503 仅 1 次、5ms 超时最多 3 次尝试；响应正文 sentinel 不出现在日志）
   - 读取指标只包含操作/文件数/请求数/耗时/错误类别：passed（`read-scaling.test.mjs` 断言摘要不包含私人正文；`github.ts` 只记录 `read-summary` JSON 摘要）
-  - 文档/环境/CI 与真实路由、会话、04:00、外部 Hermes、Sentry 控制台现状一致：passed（`docs-contract.test.mjs`；`.env.example` 移除 cron secret；新增 `.github/workflows/ci.yml` 仅运行无秘密质量门与 Python rollover 测试）
+  - 文档/环境/CI 与真实路由、会话、04:00、外部 Hermes、Sentry 控制台现状一致：passed（`docs-contract.test.mjs`；`.env.example` 移除 cron secret；新增 `.github/workflows/ci.yml` 仅运行无秘密质量门与 Python rollover 测试，显式 `permissions: contents: read` 且 actions 固定到完整提交 SHA）
+  - 单文件失败在灵感 UI 可见且禁用修改操作；`REPO_BRANCH` 同时用于 REST 读取与 GraphQL 写入；非协作 loader 超时不再挂起、外部取消不重试、body 读取超时可有限重试且解析错误不重试、非 2xx body 被取消：passed（`inspiration-error-ui-contract.test.mjs`、`github-branch-read.test.mjs`、`read-scaling.test.mjs`、`github-read-retry.test.mjs`）
 - V17：
   - 隔离合成 vault 恢复演练：passed（`npm --prefix inspirations-farm-app run test:recovery` 输出 `recovery-drill: passed (tasks=2, notes=1, media=1, files=4)`；验证任务 ID/父子关系、杂记与图片引用、灵感 frontmatter/追加记录、媒体 SHA、恢复边界外 sentinel 不被复制/输出）
   - 降级矩阵与恢复步骤：passed（`docs/plan/inspirations-farm-v2/recovery.md`；`recovery-contract.test.mjs` 覆盖模型/供应商/后台/网络/桌面关机/pending/ Hermes/Git 历史/草稿/授权等边界）
   - 应用基线无内置 scheduler/cron 或模型依赖；外部 Hermes provider 失败保持 fail-closed：passed（`recovery-contract.test.mjs`；`ops/hermes/test_rollover.py` provider failure 用例）
   - 真实云端恢复、模型预算/供应商故障、生产 Hermes 07:30 实际运行、真实移动网络/设备/离线 V12：not-run（仅本地合成与代码路径证据）
 - 命令结果：
-  - `npm --prefix inspirations-farm-app test`：207/207 pass
+  - `npm --prefix inspirations-farm-app test`：214/214 pass
   - `npm --prefix inspirations-farm-app run typecheck`：退出 0
   - `npm --prefix inspirations-farm-app run lint`：退出 0
   - `npm --prefix inspirations-farm-app run build`：成功
   - `npm --prefix inspirations-farm-app run test:recovery`：passed（`tasks=2, notes=1, media=1, files=4`）
   - `python3 -B -m unittest discover -s ops/hermes -v`：19/19 OK
-  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `9256e431e23eaf2c8067b549b375ca5f84d4216c`
-  - `npm --prefix inspirations-farm-app run test:operations`：passed；operationId `bba028d7-8645-46c3-bb3d-c9f8fa1fb386`，commit `ca12c4c3167ed7142abc6458c3e22186dddbdb71`，multiFileCommitOid `0a9b231a656990060214ab48979fe62850167b00`，conflictMapped `true`
-  - `npm --prefix inspirations-farm-app run test:task-operations`：passed；parentTaskId `9d122b66-3774-4f1f-85e7-65faf996cca5`，childTaskId `1f18dee6-34e9-4d62-a4bd-a7895cdbaac9`，duplicateCommitOid `c8caef430a7219bd4bce4da663051eddee881721`，finalCommitOid `c56abcac63ec3b84d39348d81fb3524d9cdd3e4c`
+  - `npm --prefix inspirations-farm-app run test:github`：passed，commit `736712021a4cf70b4e4f88197fa26066834bf729`
+  - `npm --prefix inspirations-farm-app run test:operations`：passed；operationId `ef16ecdb-d79e-4f86-9fc7-36d5682bbc2c`，commit `3c76f6f9f2687de836e171872c201efcca6d4e23`，multiFileCommitOid `7ca1fc00689af47b6c095d195cf6c6eb607c0b70`，conflictMapped `true`
+  - `npm --prefix inspirations-farm-app run test:task-operations`：passed；parentTaskId `c9d67d49-df99-4510-83f2-4d7ee7513291`，childTaskId `2c86495a-0392-4583-82d1-5f8884a18b2f`，duplicateCommitOid `da19ee84a2864c8377764184fe302dba0b3a5366`，finalCommitOid `9d9fc464e6c5e653adebb620a6acb21ec8acd14d`
   - `npm --prefix inspirations-farm-app run test:e2e`：10 passed
+- 独立审查修复后复验（覆盖 7 项 Important）：灵感 `parseError` UI 可见且禁用操作；`REPO_BRANCH` 一致应用于 REST 读取与 GraphQL 写入；非协作 loader 超时及时返回并测试默认并发 8；取消信号不重试、body 读取超时有限重试、解析错误不重试；非 2xx 响应 body 取消；恢复演练只复制精确的 `Journal/Daily`/`Inspirations`/`Assets/Sources`/`Templates` 路径并排除 vault 内 forbidden 目录；CI 最小权限 `contents: read` 与 action SHA 固定。对应测试均先 RED 后 GREEN，完整门禁复跑通过（214/214 单测、10 E2E）。
 - 未运行项与剩余风险：真实 Vercel 部署、WAF/Upstash 生产配置、生产 Node 版本复核；真实外部 Hermes 07:30 生产实际运行与 Debian 脚本更新（仓库源码加固尚未部署）；真实多浏览器标签、真机、受信离线 V12、云端灾难恢复、真实模型预算/供应商故障。上述项在申请真实数据试用或部署前必须另行授权并复核。
 - 回退说明：暂停新写入/外部自动化，保留 pending_verification 与回执；通过新恢复提交恢复 vault，不改写历史或任务 ID；不恢复旧 Contents 写路径/旧私人缓存；浏览器草稿/专注与部署授权配置单独处理；恢复后重验 S0–S3 与 V17。
 

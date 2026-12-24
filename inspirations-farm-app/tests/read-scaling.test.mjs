@@ -61,16 +61,59 @@ test("inspiration loader bounds concurrency, isolates per-file failures and time
     active += 1;
     peak = Math.max(peak, active);
     const index = Number(path.match(/(\d+)\.md$/)[1]);
-    await new Promise((resolve) => setTimeout(resolve, index === 1 ? 40 : 5));
-    active -= 1;
-    if (index === 2) throw Object.assign(new Error("Read timed out"), { name: "TimeoutError" });
-    if (index === 3) throw new Error("boom");
-    return `---\ntype: inspiration\nstatus: active\n---\n# 标题 ${index}\n`;
-  }, { concurrency: 3, perFileTimeoutMs: 15 });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (index === 2) throw Object.assign(new Error("Read timed out"), { name: "TimeoutError" });
+      if (index === 3) throw new Error("boom");
+      return `---\ntype: inspiration\nstatus: active\n---\n# 标题 ${index}\n`;
+    } finally {
+      active -= 1;
+    }
+  }, { concurrency: 3, perFileTimeoutMs: 100 });
   assert.ok(peak <= 3);
   assert.equal(items.length, 10);
   assert.equal(items[2].parseError, "Read timed out");
   assert.match(items[3].parseError, /^Load failed:/);
   assert.equal(items[0].parseError, undefined);
   assert.match(items[0].title, /标题 0/);
+});
+
+test("non-cooperative loader times out promptly and cooperative loader receives abort", async () => {
+  const file = [{ name: "never.md", path: "Inspirations/never.md", sha: "a".repeat(40), size: 10 }];
+  const start = Date.now();
+  const outcome = await Promise.race([
+    loadInspirationsFromFiles(file, () => new Promise(() => {}), { perFileTimeoutMs: 10 }),
+    new Promise((resolve) => setTimeout(() => resolve("hung"), 120)),
+  ]);
+  assert.notEqual(outcome, "hung", "loader timeout must not wait for a non-cooperative promise");
+  assert.equal(outcome[0].parseError, "Read timed out");
+  assert.ok(Date.now() - start < 120);
+
+  let aborted = false;
+  await loadInspirationsFromFiles(file, (_path, signal) => new Promise((_resolve, reject) => {
+    signal?.addEventListener("abort", () => {
+      aborted = true;
+      reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    });
+  }), { perFileTimeoutMs: 10 });
+  assert.equal(aborted, true);
+});
+
+test("default concurrency is eight", async () => {
+  const files = Array.from({ length: 12 }, (_, i) => ({
+    name: `${i}.md`,
+    path: `Inspirations/${i}.md`,
+    sha: "a".repeat(40),
+    size: 10,
+  }));
+  let active = 0;
+  let peak = 0;
+  await loadInspirationsFromFiles(files, async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    active -= 1;
+    return `---\ntype: inspiration\nstatus: active\n---\n# ok\n`;
+  });
+  assert.equal(peak, 8);
 });
