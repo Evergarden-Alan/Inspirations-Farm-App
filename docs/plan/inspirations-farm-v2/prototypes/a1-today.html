@@ -2,11 +2,11 @@
 <html lang="zh-CN">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none';form-action 'none'">
-<title>灵感农场 · 今日 / 三种工作台提案</title>
+<title>灵感农场 · 今日 / D 田园与静心</title>
 <style>
 *{box-sizing:border-box}html{scroll-padding:16px 0 110px}body{--bg:#f4f3ea;--paper:#fffef8;--ink:#203b31;--muted:#586c62;--accent:#275e43;--inverse:#fff;--soft:#dfebdd;--edge:#d9ded2;--hot:#a05239;--radius:21px;--serif:'Noto Serif CJK SC','Songti SC',serif;--mono:'SFMono-Regular',Consolas,monospace;background:var(--bg);color:var(--ink);margin:0;font:16px/1.6 system-ui,'Noto Sans CJK SC',sans-serif;min-height:100vh;overflow-wrap:anywhere}
 body[data-theme=B]{--bg:#fcfaf5;--paper:#fcfaf5;--ink:#302e28;--accent:#a4452a;--muted:#71665b;--edge:#d7d0c3;--soft:#f6e9d9;--radius:0px}
-body[data-theme=C]{--bg:#111e1c;--paper:#1a2b27;--ink:#f1f0df;--accent:#d4eaa3;--inverse:#172419;--muted:#a5bcb0;--edge:#33433e;--soft:#304638;--hot:#ffb395;--radius:16px;color-scheme:dark}
+body:is([data-theme=C],[data-theme=D][data-tone=dark]){--bg:#111e1c;--paper:#1a2b27;--ink:#f1f0df;--accent:#d4eaa3;--inverse:#172419;--muted:#a5bcb0;--edge:#33433e;--soft:#304638;--hot:#ffb395;--radius:16px;color-scheme:dark}
 button,input,textarea,select{font:inherit;color:inherit}button,select,summary{cursor:pointer}button,select{min-height:44px;min-width:44px;border:none;background:none;padding:0 12px;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:11px;font-weight:550;font-size:14px}button:disabled{opacity:.48;cursor:default}button:hover:not(:disabled),summary:hover{background:var(--soft)}button:active{transform:translateY(1px)}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}svg.i{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}h1,h2,h3,p{margin:0}h1,h2,h3{line-height:1.32;letter-spacing:-.025em}h2{font-size:21px}small,.meta{font-size:13px;color:var(--muted)}.row{display:flex;align-items:center;gap:10px}.spread{justify-content:space-between}.mono,time{font-family:var(--mono);font-variant-numeric:tabular-nums}.primary,.primary:hover:not(:disabled){background:var(--accent);color:var(--inverse);padding-inline:19px}.primary:hover:not(:disabled){filter:brightness(1.09)}.icon{padding:0}.grow{flex:1;min-width:0}
 #review{background:#232a2b;color:#f7faf9;padding:6px clamp(8px,3vw,32px);display:flex;align-items:center;justify-content:center;gap:16px;font-size:13px;color-scheme:dark;--soft:#414d4d}#review .tip{color:#c3cecc;font-size:12px}#review select{background:#323d3c;border:1px solid #55605e;padding:0 6px;font-size:13px}#review button{font-size:13px;color:#d4dfdd}#review button[aria-pressed=true]{background:#eff4ee;color:#183229}.group{display:flex;align-items:center;gap:3px}#review .wide{font-weight:650;letter-spacing:.05em}#review .icon{color:#f7faf9}
 .frame{width:min(1090px,92%);margin:auto}.brand{font:700 20px var(--serif);letter-spacing:.04em;gap:8px}.brand svg{width:32px;height:32px;color:var(--accent)}header{padding:18px 0;border-bottom:1px solid var(--edge)}nav{display:flex;gap:6px}nav button{color:var(--muted)}nav button[aria-current=page]{background:var(--soft);color:var(--accent)}.mast{padding:32px 0 24px}.mast h1{font-size:32px;font-family:var(--serif)}.mast time{font-size:26px;font-weight:500;letter-spacing:-.04em}.mast .stamp{color:var(--muted);font-size:14px;margin-left:8px;font-family:system-ui;font-weight:500;letter-spacing:.02em}.clock{display:flex;align-items:center;gap:9px;color:var(--accent)}.clock:before{content:'';width:7px;height:7px;background:currentColor;border-radius:50%}
@@ -23,11 +23,40 @@ dialog{width:min(450px,94vw);max-height:90dvh;overflow:auto;background:var(--pap
 @media(max-width:850px){[data-theme=A] .grid.quiet{grid-template-areas:'hero' 'tasks' 'agenda' 'recent'}.scene{opacity:.94}.hero h2{max-width:74%}.tools button:not(.primary){background:var(--paper)}}
 @media(max-width:368px){#review select{max-width:124px}}
 @media(max-width:335px){#review{flex-wrap:wrap}#review select{max-width:108px}}
+/* D combines the existing paper palette, compact ruled rows and an independent night treatment. */
+body[data-theme=D]{--radius:18px}
+#appearance{min-width:44px;gap:6px;color:var(--accent);border:1px solid var(--edge);background:var(--paper)}
+body:not([data-theme=D]) #appearance{display:none}
+[data-theme=D] .slot{min-height:54px;border-bottom:1px solid var(--edge)}
+[data-theme=D] .slot:last-child{border-bottom:0}
+[data-theme=D] .task{min-height:52px}
+[data-theme=D] .panel{padding-block:14px}
+[data-theme=D] .square{border-radius:5px}
+[data-theme=D] .scene{width:48%;mask-image:linear-gradient(to right,transparent,#000 55%)}
+[data-theme=D][data-tone=dark] .scene{display:none}
+[data-theme=D][data-tone=dark] .modeC{display:block;position:absolute;inset:auto 0 0;width:100%;z-index:-1;opacity:.22}
+[data-theme=D][data-tone=dark] .hero{background:radial-gradient(ellipse at 50% 120%,#355446,#1b302b 70%);color:var(--ink);align-items:center;text-align:center}
+[data-theme=D][data-tone=dark] .hero h2{font-family:inherit;font-weight:550;max-width:100%}
+[data-theme=D][data-tone=dark] .hero p{color:var(--muted);max-width:100%}
+[data-theme=D][data-tone=dark] .tools{justify-content:center}
+[data-theme=D][data-tone=dark] .eyebrow:before{display:none}
+[data-theme=D][data-tone=dark] .countdown{color:var(--accent);font-size:32px}
+#themes [data-theme-id=D]{font-weight:700}
+#appearance-sheet .group{background:var(--bg);padding:4px;border-radius:14px}
+#appearance-sheet .group button{flex:1;padding:0 5px}
+#appearance-sheet #summary{font-size:14px;color:var(--muted);margin:6px 0 16px}
+#hours{margin:16px 0 8px;border-top:1px solid var(--edge);padding-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#hours input{font-size:16px;background:var(--bg);border:1px solid var(--edge);padding:8px;width:100%;min-width:0;min-height:44px;display:block;border-radius:10px;margin-top:6px}
+#hours label{min-width:0;color:var(--muted)}#hours input{color:var(--ink)}
+#apply-hours{width:100%;margin-top:16px}#hours-error{color:var(--hot);font-size:14px}
+@media(max-width:850px){[data-theme=D] .grid.quiet{grid-template-areas:'hero' 'tasks' 'agenda' 'recent'}[data-theme=D] .panel{padding-block:10px}[data-theme=D] .slot,[data-theme=D] .task{min-height:49px}#appearance{padding:0 9px}header .row{gap:7px}}
+@media(max-width:470px){#review .group button{padding:0 5px}#review select{max-width:121px}.mast time{letter-spacing:-.06em}#review .icon{display:none}}
+@media(max-width:360px){#appearance{padding:0}#appearance span{display:none}#review .group button{padding:0 3px;min-width:40px}#review select{max-width:104px}}
 </style>
-<body data-theme="A">
-<div id="review" aria-label="原型评审工具"><span class="wide">A1  /  提案对比</span><div class="group" id="themes"><button data-theme-id="A">A 田园</button><button data-theme-id="B">B 手账</button><button data-theme-id="C">C 静心</button></div>
-<select aria-label="模拟时段" id="period"><option value="0">07:36 出门前</option><option value="1">09:30 见习中</option><option value="2" selected>14:00 自由时段</option><option value="3">21:30 空闲</option><option value="4">04:01 加载失败</option></select><button id="reset" class="icon" aria-label="重置示例" title="重置示例"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button><span class="tip">演示数据 · 刷新即清空</span></div>
-<div class="frame"><header class="row spread"><div class="brand row"><svg aria-hidden="true" viewBox="0 0 36 36"><path d="M17 30C17 21 19 15 28 7M18 23Q13 16 7 14M5 30H30" stroke="currentColor" fill="none" stroke-width="2.4" stroke-linecap="round"/><path d="M17 20C15 8 4 10 2 10C3 18 10 21 17 20M19 17C17 5 28 3 34 3Q34 18 19 17" fill="currentColor"/></svg>灵感农场</div><nav aria-label="工作区"><button aria-current="page" data-action="home">今日</button><button data-action="ideas">灵感池</button><button data-action="notes">杂记</button></nav><button class="primary" data-action="capture">记一笔</button></header>
+<body data-theme="D" data-tone="light">
+<div id="review" aria-label="原型评审工具"><span class="wide">A1  /  今日原型</span><div class="group" id="themes"><button data-theme-id="D">D 定案</button><button data-theme-id="A">A 田园</button><button data-theme-id="B">B 手账</button><button data-theme-id="C">C 静心</button></div>
+<select aria-label="模拟时段" id="period"><option value="0">07:36 出门前</option><option value="1">09:30 见习中</option><option value="2" selected>14:00 自由时段</option><option value="3">21:30 空闲</option><option value="4">04:01 加载失败</option><option value="5">本机时间</option></select><button id="reset" class="icon" aria-label="重置示例" title="重置示例"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button><span class="tip">切场景或刷新即清空</span></div>
+<div class="frame"><header class="row spread"><div class="brand row"><svg aria-hidden="true" viewBox="0 0 36 36"><path d="M17 30C17 21 19 15 28 7M18 23Q13 16 7 14M5 30H30" stroke="currentColor" fill="none" stroke-width="2.4" stroke-linecap="round"/><path d="M17 20C15 8 4 10 2 10C3 18 10 21 17 20M19 17C17 5 28 3 34 3Q34 18 19 17" fill="currentColor"/></svg>灵感农场</div><nav aria-label="工作区"><button aria-current="page" data-action="home">今日</button><button data-action="ideas">灵感池</button><button data-action="notes">杂记</button></nav><div class="row"><button id="appearance" type="button" aria-haspopup="dialog" aria-label="外观与定时切换"></button><button class="primary" data-action="capture">记一笔</button></div></header>
 <main><div class="mast row spread"><h1>12 月 24 日<span class="stamp">星期四</span></h1><div class="clock"><time id="time">14:00</time></div></div><div id="content" class="grid"></div><p class="caption">交互原型 · 只用示例数据，刷新即清空</p></main></div>
 <template id="land"><svg class="scene" preserveAspectRatio="xMaxYMax slice" viewBox="0 0 340 266" aria-hidden="true"><defs>
 <pattern id="lines" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(53)"><path d="M0 0V6" stroke="#f7efcb" stroke-width="1.5"/></pattern>
@@ -40,6 +69,15 @@ dialog{width:min(450px,94vw);max-height:90dvh;overflow:auto;background:var(--pap
 <path d="M171 170v-31l20 -16l18 16v28" fill="#fbf0cf"/><path d="M208 139l43 -3v29l-43 2" fill="#e2c395"/><path d="M165 144l25 -25l46 1l23 20h-51l-18 -15l-20 19" fill="#a35537"/><path d="M186 169v-18h10v18m23 -23h8v8h-8zm14 0h8v8h-8z" fill="#4b5646"/>
 <use href="#tree" transform="translate(148 174) scale(.62)"/><path d="M99 266Q240 201 173 192T189 169Q131 184 155 194T59 266" fill="#f8e6b4"/><path d="M135 268Q219 241 260 210T345 204V267" fill="#356850"/><path d="M204 270Q246 234 351 219" fill="none" stroke="#b3c387" stroke-width="2"/></svg>
 <svg class="modeC" viewBox="0 0 600 110" aria-hidden="true" fill="none" stroke="#abc88c"><path d="M-20 22Q128 160 331 96T640 3M-20 34Q128 168 331 103T640 14M-20 46Q128 178 331 110T640 25M-20 58Q128 187 331 117T640 36M-20 70Q128 196 331 124T640 47M-20 82Q128 205 331 131T640 58"/></svg></template>
+<dialog id="appearance-sheet" aria-labelledby="appearance-title">
+ <div class="row spread"><h2 id="appearance-title">外观与定时切换</h2><button id="close-appearance" class="icon" type="button" aria-label="关闭外观设置">✕</button></div>
+ <p id="summary"></p>
+ <div class="group" role="group" aria-label="显示方式"><button data-tone-id="light">浅色</button><button data-tone-id="auto">自动</button><button data-tone-id="dark">暗色静心</button></div>
+ <div id="hours"><label>进入暗色<input id="dark-start" type="time" required></label><label>恢复浅色<input id="dark-end" type="time" required></label></div>
+ <p id="hours-error" role="alert"></p>
+ <small>手动选择后保持不变，选「自动」恢复定时。切换外观不会开始或结束计时。</small>
+ <button class="primary" id="apply-hours">应用时段并切至自动</button>
+</dialog>
 <dialog id="sheet" aria-labelledby="title"><div class="row spread"><h2 id="title"></h2><button class="icon" aria-label="关闭" data-action="close">✕</button></div><div id="inside"></div></dialog><div id="toast" role="status"></div>
 <script>
 const $=s=>document.querySelector(s), icons={home:'M3 5h18v16H3zM3 10h18M8 3v4m8-4v4M8 15h2m4 0h2',ideas:'M9 18h6m-6 3h6M8 15c0-3-3-3-3-7a7 7 0 1 1 14 0c0 4-3 4-3 7z',notes:'M4 3h16v18H4zM8 3v18m3-13h5m-5 5h4',capture:'M14 5l5 5M5 15L17 3l4 4L9 19l-6 2z',check:'M5 12l4 4 10-10',play:'M7 4l12 8-12 8z',swap:'M3 8h17l-4-4m5 12H4l4 4',add:'M12 5v14M5 12h14',clock:'M21 12a9 9 0 1 1-18 0a9 9 0 0 1 18 0M12 7v5l4 2',dots:'M5 12h.2M12 12h.2M19 12h.2'};
@@ -47,30 +85,71 @@ const svg=k=>`<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="${i
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const btn=(k,label,id='',cls='',icon='')=>`<button class="${cls}" data-action="${k}" data-id="${id}">${icon?svg(icon):''}${label}</button>`;
 const tiny=(k,label,id,icon)=>`<button class="icon" data-action="${k}" data-id="${id}" aria-label="${esc(label)}" title="${esc(label)}">${svg(icon)}</button>`;
-for(const b of document.querySelectorAll('header button'))b.insertAdjacentHTML('afterbegin',svg(b.dataset.action));
+for(const b of document.querySelectorAll('header button[data-action]'))b.insertAdjacentHTML('afterbegin',svg(b.dataset.action));
 const periods=['07:36','09:30','14:00','21:30','04:01'],slots=[['08:00','出门'],['08:30','办公室见习','11:30'],['11:30','食堂午饭']];
 const sheet=$('#sheet'),period=$('#period');let mode,tasks,entries,cancelled,choice,paused,toastTimer,focusTask,started,draft='',dest='杂记';
-function init(){mode=Number(period.value);tasks=['校对项目介绍','整理两篇阅读笔记','回复小组邮件','确认会议时间'].map((name,id)=>({name,done:mode===3||id===3,priority:[1,2,2,3][id]}));entries={杂记:[],灵感:[]};cancelled=new Set();paused=new Set();choice=null;focusTask=null;draft='';render()}
+const appearance=$('#appearance-sheet');
+const preference={policy:'auto',start:'18:00',end:'06:00'};
+const clockTime=()=>new Date().toTimeString().slice(0,5);
+function inDarkHours(time,start,end){
+ return start<end ? start<=time && time<end : time>=start || time<end;
+}
+function syncTone(){
+ const now=mode===5?clockTime():periods[mode];
+ const dark=preference.policy==='dark'||(preference.policy==='auto'&&inDarkHours(now,preference.start,preference.end));
+ document.body.dataset.tone=dark?'dark':'light';
+ const desc=preference.policy==='auto'?'自动':dark?'静心':'浅色';
+ const icon=dark?'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z':'M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5';
+ const button=$('#appearance');
+ button.innerHTML=`<svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="${icon}"/></svg><span>${desc}</span>`;
+ button.setAttribute('aria-label',`外观与定时切换，${desc}，当前${dark?'暗色':'浅色'}`);
+ $('#summary').textContent=`${mode===5?'本机':'场景'}时间 ${now} · 当前${dark?'暗色静心':'浅色田园'}`;
+}
+$('#appearance').onclick=()=>{
+ syncTone();$('#dark-start').value=preference.start;$('#dark-end').value=preference.end;$('#hours-error').textContent='';
+ for(const item of appearance.querySelectorAll('[data-tone-id]'))item.setAttribute('aria-pressed',item.dataset.toneId===preference.policy);
+ appearance.showModal();
+};
+$('#close-appearance').onclick=()=>appearance.close();
+function applyMode(policy){preference.policy=policy;syncTone();appearance.close()}
+for(const item of appearance.querySelectorAll('[data-tone-id]'))item.onclick=()=>applyMode(item.dataset.toneId);
+$('#apply-hours').onclick=()=>{
+ const start=$('#dark-start').value,end=$('#dark-end').value;
+ if(!start||!end||start===end){$('#hours-error').textContent='请输入两个不同的时刻，全天暗色请直接选「暗色静心」。';return}
+ Object.assign(preference,{start,end});applyMode('auto');
+};
+function init(){mode=Number(period.value);syncTone();tasks=['校对项目介绍','整理两篇阅读笔记','回复小组邮件','确认会议时间'].map((name,id)=>({name,done:mode===3||id===3,priority:[1,2,2,3][id]}));entries={杂记:[],灵感:[]};cancelled=new Set();paused=new Set();choice=null;focusTask=null;draft='';render()}
 function notify(s){$('#toast').textContent=s;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').textContent='',2800)}
-function style(id){document.body.dataset.theme=id;document.querySelectorAll('#themes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.themeId===id))}
+function style(id){document.body.dataset.theme=id;syncTone();document.querySelectorAll('#themes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.themeId===id))}
 function tick(){if($('#elapsed')){const seconds=Math.floor((Date.now()-started)/1000);$('#elapsed').textContent=[Math.floor(seconds/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':')}}
 setInterval(tick,1000);
 function render(){
- $('#time').textContent=periods[mode];const host=$('#content');$('header [data-action=capture]').disabled=mode===4;
+ const now=mode===5?clockTime():periods[mode];$('#time').textContent=now;const host=$('#content');host.dataset.renderTime=now;$('header [data-action=capture]').disabled=mode===4;
  if(mode===4){host.classList.remove('quiet');host.innerHTML='<section class="hero" role="alert"><div class="eyebrow">已切换日期</div><h2>新日记没能加载</h2><p>原日草稿已保留，暂时不能编辑。</p><div class="tools">'+btn('retry','重试','','primary')+'</div></section>';return}
- const now=periods[mode],rows=slots.map(([time,title,end],id)=>({time,title,end,id,past:(end||time)<=now,active:!cancelled.has(id)&&((end&&time<=now&&now<end)||(mode===0&&id===0))}));
+ const minutes=t=>Number(t.slice(0,2))*60+Number(t.slice(3));
+ const rows=slots.map(([time,title,end],id)=>{
+  const gap=minutes(time)-minutes(now);
+  return {time,title,end,id,gap,past:end?now>=end:now>time,active:!cancelled.has(id)&&((end&&time<=now&&now<end)||(gap>=0&&gap<=30))};
+ });
  const active=rows.find(r=>r.active),open=tasks.map((t,i)=>i).filter(i=>!tasks[i].done), candidates=open.filter(i=>!paused.has(i)).sort((a,b)=>tasks[a].priority-tasks[b].priority);
  const pick=candidates.includes(choice)?choice:candidates[0];
  const ongoing=focusTask!=null;
  let label,title,reason,actions;
  if(ongoing){label='正在专注';title=tasks[focusTask].name;reason='<span class="countdown" id="elapsed"></span>';actions=btn('stop','结束专注','','primary')}
- else if(active){label=mode===0?'还有 24 分钟':'正在进行';title=mode===0?'08:00 出门':active.title;reason=mode===0?(!cancelled.has(1)?'08:30 到达见习办公室':!cancelled.has(2)?'下一项：11:30 食堂午饭':'今天没有后续安排'):'08:30 – 11:30';actions=btn('slot','查看安排',active.id,'primary','clock')}
+ else if(active){
+  const next=rows.find(r=>r.id>active.id&&!cancelled.has(r.id));
+  const underway=active.end&&active.gap<=0;
+  label=underway?'正在进行':active.gap?`还有 ${active.gap} 分钟`:'时间到了';
+  title=underway?active.title:`${active.time} ${active.title}`;
+  reason=underway?`${active.time} – ${active.end}`:next?`${next.time} ${next.id===1?'到达':''}${next.title}`:'今天没有后续安排';
+  actions=btn('slot','查看安排',active.id,'primary','clock')
+ }
  else if(pick!=null){label='现在可以做';title=tasks[pick].name;reason=pick!==candidates[0]?'你选择了另一件待办':tasks[pick].priority===1?'今天优先级最高的待办':'按今天的清单顺序';actions=btn('play','开始专注',pick,'primary','play')+(candidates.length>1?btn('swap','换一个',pick):'')+btn('later','稍后',pick)}
  else{label='自由时间';title=open.length?'先歇一会儿':'现在没有安排';reason=open.length?'暂缓的任务仍在清单里。':'可以留点时间给自己。';actions=btn('capture','记一笔','','primary','capture')}
  function slot(r){return `<div class="slot ${r.past?'past':''} ${r.active?'active':''}"><time>${r.time}</time><span class="dot"></span><div><span class="${cancelled.has(r.id)?'gone':''}">${r.title}</span><small>${cancelled.has(r.id)?'今天已取消':r.end?'至 '+r.end:''}</small></div>${tiny('slot',r.title+'的安排',r.id,'dots')}</div>`}
  function task(i){const t=tasks[i];return `<div class="task ${t.done?'done':''}"><button class="check" data-action="check" data-id="${i}" aria-pressed="${t.done}"><span class="square">${t.done?svg('check'):''}</span><span class="name">${esc(t.name)}</span></button>${t.done?'':(t.priority===1?'<span class="rank">优先</span>':'')+(paused.has(i)?btn('resume','取消暂缓',i,'subtle'):tiny('play','专注：'+t.name,i,'play'))}</div>`}
  const done=tasks.map((t,i)=>i).filter(i=>tasks[i].done),agenda=rows.filter(r=>!r.past),past=rows.filter(r=>r.past);
- host.classList.toggle('quiet',!agenda.length);
+ host.classList.toggle('quiet',!agenda.some(r=>!cancelled.has(r.id)));
  host.innerHTML=`<section class="hero">${$('#land').innerHTML}<div class="eyebrow">${label}</div><h2>${esc(title)}</h2><p>${reason}</p><div class="tools">${actions}</div></section>
  <section class="panel agenda"><div class="section"><h2>固定安排</h2><span class="modeB">DAY / 24</span>${svg('clock')}</div>${agenda.length?'<div>'+agenda.map(slot).join('')+'</div>':'<p class="blank">今天没有后续安排</p>'}${past.length?`<details><summary>已过时段 · ${past.length}</summary><div>${past.map(slot).join('')}</div></details>`:''}</section>
  <section class="panel tasks"><div class="section"><h2>今天想完成<span class="count">${done.length}/${tasks.length}</span></h2>${tiny('add','添加任务','','add')}</div>${open.map(task).join('')||'<p class="blank">清单上的事都完成了。</p>'}${done.length?`<details><summary>已完成 · ${done.length}</summary>${done.map(task).join('')}</details>`:''}</section>
@@ -82,9 +161,9 @@ function edit(type){dest=type;show(type==='任务'?'新增任务':'记一笔',`$
 function closeSheet(){if($('#entry')?.value.trim()&&!confirm('放弃未保存的文字？'))return;sheet.close();draft=''}
 sheet.oncancel=e=>{e.preventDefault();closeSheet()};
 document.addEventListener('click',e=>{
- const b=e.target.closest('button');if(!b)return;
+ const b=e.target.closest('button');if(!b||b.id==='appearance'||b.closest('#appearance-sheet'))return;
  if(b.dataset.themeId){style(b.dataset.themeId);return}
- if(b.id==='reset'){init();notify('已重置示例');return}
+ if(b.id==='reset'){Object.assign(preference,{policy:'auto',start:'18:00',end:'06:00'});init();notify('已重置示例');return}
  const k=b.dataset.action,i=Number(b.dataset.id);const originalFocus=document.activeElement;
  if(k==='home'){window.scrollTo(0,0);return}
  if(k==='retry'){period.value='0';init();notify('已恢复 · 模拟回到早晨');return}
@@ -104,5 +183,16 @@ document.addEventListener('click',e=>{
  const back=originalFocus.closest('dialog')?document.activeElement:originalFocus;
  render();if(e.detail===0){const target=[...document.querySelectorAll('[data-action]')].find(x=>x.dataset.action===back.dataset.action&&x.dataset.id===back.dataset.id&&x.offsetWidth);(target||document.querySelector('.hero button')).focus()}
 });
-period.onchange=()=>{init();notify('已载入另一组示例')};style('A');init();
+period.onchange=()=>{init();notify('已载入另一组示例')};init();style('D');
+// Time in the review scenarios is intentionally frozen. The local-clock scenario follows the device.
+function refreshClock(){
+ if(mode!==5)return;
+ const now=clockTime();
+ if($('#time').textContent!==now){syncTone();$('#time').textContent=now}
+ if($('#content').dataset.renderTime===now || sheet.open || appearance.open || $('#content').contains(document.activeElement) || focusTask!=null)return;
+ const expanded=[...document.querySelectorAll('#content details')].map(d=>d.open);
+ render();document.querySelectorAll('#content details').forEach((d,i)=>d.open=!!expanded[i]);
+}
+setInterval(refreshClock,15000);document.addEventListener('visibilitychange',refreshClock);window.addEventListener('focus',refreshClock);
+
 </script></body></html>
