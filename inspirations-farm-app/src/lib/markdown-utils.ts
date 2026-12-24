@@ -696,7 +696,7 @@ export function parseMarkdownAst(content: string): MdastRoot {
 }
 
 /** Concatenate the text content of a node (handles text inside headings). */
-function nodeText(node: { value?: string; children?: unknown[] }): string {
+export function nodeText(node: { value?: string; children?: unknown[] }): string {
   if (typeof node.value === "string") return node.value;
   if (Array.isArray(node.children)) {
     return node.children

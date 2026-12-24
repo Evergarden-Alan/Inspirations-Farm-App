@@ -1345,3 +1345,144 @@ test("R1 旧日恢复提示可直接丢弃且不打开计时器", async ({ page 
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator("main").getByText(nextTask, { exact: false }).first()).toBeVisible();
 });
+
+test("R1 旧日恢复提示继续原日期计时并保存原日", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(seededTask).toBeTruthy();
+
+  await page.goto("/");
+  await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.clock.runFor(1_000);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.evaluate(
+    ({ task, path, date }) => {
+      const ownerId = sessionStorage.getItem("farm_focus_tab_id") ?? "f1-tab-owner";
+      const locator = {
+        lineNumber: task.lineNumber,
+        text: task.text,
+        indent: task.indent,
+        indentLevel: task.indentLevel,
+        parentText: null,
+        parentOccurrence: null,
+        occurrence: 0,
+        siblingCount: 1,
+        taskId: task.taskId,
+      };
+      localStorage.setItem(
+        "farm_focus_timer",
+        JSON.stringify({
+          version: 3,
+          sessionId: crypto.randomUUID(),
+          ownerId,
+          date,
+          path,
+          task: locator,
+          targetMode: "task",
+          sessions: [{ taskLocator: locator, elapsedSeconds: 20, baseDurationSeconds: 0 }],
+          activeSessionIndex: 0,
+          segmentStartedAt: 0,
+          segmentElapsedSeconds: 0,
+          isPaused: true,
+        })
+      );
+    },
+    { task: seededTask, path: seededDaily.path, date: today }
+  );
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  const nextPayload = readyPayload(nextDay, nextTask, "c".repeat(40));
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    if (date === today) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dPayload),
+      });
+    }
+    if (date === nextDay) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(nextPayload),
+      });
+    }
+    return route.continue();
+  });
+
+  const saves: Array<{
+    targetDate: string;
+    baseRevision: string;
+    payload: { sessionId: string; sessions: { additionalSeconds: number }[] };
+  }> = [];
+  await page.route("**/api/operations", (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.kind).toBe("saveFocusSession");
+    saves.push(body);
+    return route.fulfill({
+      json: {
+        ok: true,
+        state: "committed",
+        operationId: body.operationId,
+        result: {
+          path: dPayload.path,
+          content: dPayload.content,
+          sha: "d".repeat(40),
+          sessionId: body.payload.sessionId,
+        },
+      },
+    });
+  });
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.locator("main").getByText(nextTask, { exact: false }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  const banner = page.getByRole("alert").filter({ hasText: `发现 ${today} 未保存的专注记录` });
+  await expect(banner).toBeVisible();
+
+  const id = await page.evaluate(() => {
+    const raw = localStorage.getItem("farm_focus_timer");
+    return raw ? (JSON.parse(raw) as { sessionId: string }).sessionId : null;
+  });
+  expect(id).toBeTruthy();
+  await page.getByRole("button", { name: "继续原日期计时" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "继续", exact: true }).click();
+  await page.clock.runFor(2_500);
+  await page.getByRole("button", { name: "结束专注并保存" }).click();
+  await expect.poll(() => saves.length).toBe(1);
+  expect(saves[0].targetDate).toBe(today);
+  expect(saves[0].baseRevision).toBe(seededDaily.sha);
+  expect(saves[0].payload.sessionId).toBe(id);
+  expect(saves[0].payload.sessions[0].additionalSeconds).toBeGreaterThanOrEqual(22);
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  await expect(page.locator("main").getByText(nextTask, { exact: false }).first()).toBeVisible();
+  await expect(page.locator("main").getByText(taskText, { exact: false })).toHaveCount(0);
+});
