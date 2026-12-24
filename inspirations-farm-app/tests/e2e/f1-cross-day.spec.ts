@@ -651,3 +651,135 @@ test("R1 旧日专注会话跨日保留并按原日期保存", async ({ page }) 
     .toBeNull();
   expect(dailyRequests).toContain(today);
 });
+
+test("R1 未点击切换时保持原日期并写入原日", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const newTask = `no-click-D-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  const input = page.getByPlaceholder("添加任务...");
+  await input.fill("draft-for-D");
+
+  const nextDayRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes(`/api/daily?date=${nextDay}`)) nextDayRequests.push(request.url());
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    if (body.kind === "addTask") {
+      const payload = body.payload as { text: string };
+      const content = `${seededDaily.content}\n- [ ] ${payload.text} ^if-${randomUUID()}\n`;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          state: "committed",
+          operationId: body.operationId,
+          result: { path: seededDaily.path, content, sha: "7".repeat(40) },
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: body.operationId }),
+    });
+  });
+
+  await page.clock.runFor(40_000);
+  await expect(page.getByRole("status")).toContainText("新的一天已开始");
+  await expect(page.getByText(today, { exact: false }).first()).toBeVisible();
+  await expect(input).toHaveValue("draft-for-D");
+  expect(nextDayRequests).toEqual([]);
+
+  await input.fill(newTask);
+  await page.getByRole("button", { name: "添加新任务" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  expect(operationBodies[0].kind).toBe("addTask");
+  expect(operationBodies[0].targetDate).toBe(today);
+  expect(operationBodies[0].baseRevision).toBe(seededDaily.sha);
+  await expect(page.getByText(newTask, { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(today, { exact: false }).first()).toBeVisible();
+  expect(nextDayRequests).toEqual([]);
+});
+
+test("R1 旧日延迟写回不覆盖新日快照", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+  const oldTaskText = `late-D-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+
+  const nextPayload = readyPayload(nextDay, nextTask, "5".repeat(40));
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(nextPayload),
+    })
+  );
+
+  let releaseOld: (() => void) | undefined;
+  const releasePromise = new Promise<void>((resolve) => {
+    releaseOld = resolve;
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    await releasePromise;
+    const payload = body.payload as { text?: string };
+    const content = `${seededDaily.content}\n- [ ] ${payload.text ?? "late"} ^if-${randomUUID()}\n`;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: "committed",
+        operationId: body.operationId,
+        result: { path: seededDaily.path, content, sha: "4".repeat(40) },
+      }),
+    });
+  });
+
+  await page.getByPlaceholder("添加任务...").fill(oldTaskText);
+  await page.getByRole("button", { name: "添加新任务" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(taskText, { exact: false })).toHaveCount(0);
+
+  releaseOld?.();
+  await page.waitForTimeout(500);
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(oldTaskText, { exact: false })).toHaveCount(0);
+  await expect(page.getByText(taskText, { exact: false })).toHaveCount(0);
+  expect(operationBodies[0].kind).toBe("addTask");
+  expect(operationBodies[0].targetDate).toBe(today);
+  expect(operationBodies[0].baseRevision).toBe(seededDaily.sha);
+});
