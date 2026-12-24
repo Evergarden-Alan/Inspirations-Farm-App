@@ -14,3 +14,14 @@ export function getNextLogicalDayBoundary(now: Date = new Date()): Date {
 export function isNewLogicalDay(viewDate: string, now: Date = new Date()): boolean {
   return getLogicalBeijingDateString(now) > viewDate;
 }
+
+export function isLogicalDateString(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}

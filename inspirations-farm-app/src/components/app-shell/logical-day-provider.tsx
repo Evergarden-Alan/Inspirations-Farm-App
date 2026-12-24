@@ -2,13 +2,14 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { getLogicalBeijingDateString } from "@/lib/beijing-time";
-import { getNextLogicalDayBoundary } from "@/lib/logical-day";
+import { getNextLogicalDayBoundary, isLogicalDateString } from "@/lib/logical-day";
 
 interface LogicalDayValue {
   currentLogicalDate: string;
   viewDate: string;
   newDayAvailable: boolean;
   switchToCurrentDate: () => void;
+  switchToDate: (date: string) => void;
 }
 
 const LogicalDayContext = createContext<LogicalDayValue | null>(null);
@@ -57,14 +58,19 @@ export function LogicalDayProvider({
     };
   }, [refresh]);
 
+  const switchToDate = useCallback((nextDate: string) => {
+    if (isLogicalDateString(nextDate)) setViewDate(nextDate);
+  }, []);
+
   const value = useMemo<LogicalDayValue>(
     () => ({
       currentLogicalDate,
       viewDate,
       newDayAvailable: currentLogicalDate > viewDate,
-      switchToCurrentDate: () => setViewDate(currentLogicalDate),
+      switchToCurrentDate: () => switchToDate(currentLogicalDate),
+      switchToDate,
     }),
-    [currentLogicalDate, viewDate]
+    [currentLogicalDate, switchToDate, viewDate]
   );
 
   return <LogicalDayContext.Provider value={value}>{children}</LogicalDayContext.Provider>;

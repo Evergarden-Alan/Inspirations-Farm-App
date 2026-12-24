@@ -3,13 +3,13 @@ import { Sprout } from "lucide-react";
 import { CaptureFab } from "@/components/app-shell/capture-fab";
 import { ThemeToggle } from "@/components/app-shell/theme-toggle";
 import { ToastContainer } from "@/components/app-shell/toast";
-import { getLogicalBeijingDateString } from "@/lib/beijing-time";
+import { getRequestLogicalDate } from "@/lib/request-date";
 import { AppNav } from "./app-nav";
 import { LogicalDayNotice, LogicalDayProvider } from "./logical-day-provider";
 import { WorkspaceDateChip } from "./workspace-date-chip";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
-  const today = getLogicalBeijingDateString();
+  const today = getRequestLogicalDate();
 
   return (
     <LogicalDayProvider initialDate={today}>

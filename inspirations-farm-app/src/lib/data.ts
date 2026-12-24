@@ -4,10 +4,9 @@
  */
 
 import { getDailyJournal, listInspirationsWithContent } from "@/lib/github";
-import { getLogicalBeijingDateString } from "@/lib/beijing-time";
+import { getRequestLogicalDate } from "./request-date";
 
-export async function getTodos() {
-  const date = getLogicalBeijingDateString();
+export async function getTodos(date: string = getRequestLogicalDate()) {
   return getDailyJournal(date);
 }
 
