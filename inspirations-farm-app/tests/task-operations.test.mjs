@@ -220,3 +220,55 @@ test("addTask text may contain a wiki block reference while still adding its own
   const added = parseTasks(updated).find((task) => task.displayText.includes("参考"));
   assert.match(added.taskId, isoId);
 });
+
+
+const scoped = '# 近期计划\n- [ ] 同名\n\n---\n\n# 当日日程\n- [ ] 同名\n\n---\n\n# 本日总结\n- [ ] 同名\n';
+for (const index of [0,2]) test(`拒绝修改区外任务 ${index}`,()=>{
+  const tasks=parseTasks(scoped);
+  const request=base('setTaskDone',{task:createTaskLocator(tasks[index],tasks),done:true},
+                     {baseRevision:gitBlobOid(scoped)});
+  assert.throws(()=>plan('setTaskDone',snap(scoped),request), e=>e.code==='TASK_OUTSIDE_SCHEDULE');
+});
+
+test("结构歧义拒绝任务写入，且保留已删除目标 no-op", () => {
+  const duplicateHeading = '# 当日日程\n- [ ] 甲\n\n# 当日日程\n- [ ] 乙\n';
+  const tasks = parseTasks(duplicateHeading);
+  assert.throws(
+    () => plan("addTask", snap(duplicateHeading), base("addTask", { text: "新任务" }, { baseRevision: gitBlobOid(duplicateHeading) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "DAILY_SECTION_INVALID",
+  );
+  const missingHeading = '# 近期计划\n- [ ] 无日程\n';
+  assert.throws(
+    () => plan("addTask", snap(missingHeading), base("addTask", { text: "新任务" }, { baseRevision: gitBlobOid(missingHeading) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "DAILY_SECTION_INVALID",
+  );
+  const inSection = "# 当日日程\n- [ ] 甲\n";
+  const locator = createTaskLocator(parseTasks(inSection)[0], parseTasks(inSection));
+  assert.throws(
+    () => plan("setTaskDone", snap(scoped), base("setTaskDone", { task: locator, done: true }, { baseRevision: gitBlobOid(scoped) })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "TASK_NOT_FOUND",
+  );
+  const deleted = plan("deleteTask", snap(scoped), base("deleteTask", { task: locator }, { baseRevision: gitBlobOid(scoped) }));
+  assert.equal(deleted.additions.length, 0);
+  assert.equal(deleted.result.alreadyDeleted, true);
+});
+
+test("日程内更新保留前后原文且新任务插在首个子标题前", () => {
+  const content = '# 近期计划\n- [ ] 计划\n\n---\n\n# 当日日程\n- [ ] 甲 #p1\n\n## 上午\n- [ ] 乙\n\n---\n\n# 本日总结\n- [ ] 总结\n';
+  const result = plan("addTask", snap(content), base("addTask", { text: "新任务" }, { baseRevision: gitBlobOid(content) }));
+  const updated = decode(result.additions[0]);
+  const lines = updated.split("\n");
+  const added = lines.findIndex((line) => line.includes("新任务"));
+  const subheading = lines.indexOf("## 上午");
+  assert.ok(added > lines.indexOf("# 当日日程") && added < subheading);
+  assert.ok(updated.startsWith("# 近期计划\n- [ ] 计划\n\n---\n\n# 当日日程\n"));
+  assert.ok(updated.endsWith("---\n\n# 本日总结\n- [ ] 总结\n"));
+  const tasks = parseTasks(updated);
+  const locator = createTaskLocator(tasks.find((task) => task.displayText === "甲"), tasks);
+  const done = plan("setTaskDone", snap(updated), base("setTaskDone", { task: locator, done: true }, { baseRevision: gitBlobOid(updated) }));
+  const doneText = decode(done.additions[0]);
+  assert.match(doneText, /- \[x\] 甲/);
+  assert.match(doneText, /- \[ \] 乙/);
+  assert.match(doneText, /- \[ \] 计划/);
+  assert.match(doneText, /- \[ \] 总结/);
+});

@@ -10,6 +10,7 @@ import {
 } from "./attachments";
 import { cascadeSetAtLine, deleteTaskSubtreeAtLine } from "./cascade";
 import { applyFocusSessionDurations, FocusSessionApplyError } from "./focus-session";
+import { dailySections } from "./daily-sections";
 import { gitBlobOid, type RepoSnapshot } from "./github-graphql";
 import {
   appendInspirationPatchLine,
@@ -181,6 +182,53 @@ function taskLineTask(content: string, lineNumber: number): DailyTask | undefine
   return parseTasks(content).find((task) => task.lineNumber === lineNumber);
 }
 
+function requireScheduleSection(content: string): { start: number; end: number } {
+  const sections = dailySections(content);
+  if (sections.schedule.status !== "ready" || !sections.schedule.range) {
+    throw new OperationError(
+      409,
+      "DAILY_SECTION_INVALID",
+      "Daily journal schedule section is missing or ambiguous",
+    );
+  }
+  return sections.schedule.range;
+}
+
+function requireTaskInSchedule(content: string, task: DailyTask): void {
+  const range = requireScheduleSection(content);
+  if (task.lineNumber < range.start || task.lineNumber >= range.end) {
+    throw new OperationError(409, "TASK_OUTSIDE_SCHEDULE", "Task is outside the daily schedule section");
+  }
+}
+
+function requireSubtreeInSchedule(content: string, task: DailyTask): void {
+  const range = requireScheduleSection(content);
+  const tasks = parseTasks(content);
+  const index = tasks.findIndex((candidate) => candidate.id === task.id);
+  if (index < 0) return;
+  const baseIndent = tasks[index].indentLevel;
+  const subtreeEnd = (() => {
+    let end = index + 1;
+    while (end < tasks.length && tasks[end].indentLevel > baseIndent) end += 1;
+    return end;
+  })();
+  for (let i = index; i < subtreeEnd; i += 1) {
+    const line = tasks[i].lineNumber;
+    if (line < range.start || line >= range.end) {
+      throw new OperationError(409, "TASK_OUTSIDE_SCHEDULE", "Task subtree crosses the schedule section");
+    }
+  }
+}
+
+function requireScheduleForContentMutation(
+  file: { text: string; oid: string } | undefined,
+  request: OperationRequest,
+): void {
+  if (!file) return;
+  requireRevisionForExisting(file, request);
+  requireScheduleSection(file.text);
+}
+
 function completedLinkedIdeaIds(content: string): string[] {
   const ids = new Set<string>();
   for (const task of parseTasks(content)) {
@@ -250,7 +298,8 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       const payload = payloadObject(request);
       const ideaId = requireIdeaId(payload.ideaId ?? request.targetId);
       const daily = readDaily(snapshot, date);
-      requireRevisionForExisting(daily.file ?? undefined, request);
+      requireScheduleForContentMutation(daily.file, request);
+      validateTaskContent(daily.content);
       const ideaFile = snapshot.files.get(inspirationPath(ideaId));
       if (!ideaFile) throw new OperationError(404, "IDEA_NOT_FOUND", "Inspiration does not exist");
       const { body } = parseMarkdown(ideaFile.text);
@@ -332,7 +381,7 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       const priority = payload.priority ?? "p2";
       if (!isValidPriority(priority)) throw new OperationError(400, "INVALID_PRIORITY", "Invalid priority");
       const daily = readDaily(snapshot, date);
-      requireRevisionForExisting(daily.file ?? undefined, request);
+      requireScheduleForContentMutation(daily.file, request);
       validateTaskContent(daily.content);
       const taskId = randomUUID();
       const prioritySuffix = priority !== "p2" ? ` #${priority}` : "";
@@ -361,6 +410,7 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       const tasks = validateTaskContent(file.text);
       const located = locateTask(tasks, parentLocator);
       if (!located) throw new OperationError(409, "TASK_NOT_FOUND", "Parent task was not found");
+      requireTaskInSchedule(file.text, located);
       let content = file.text;
       let parentTaskId = located.taskId;
       if (!parentTaskId) {
@@ -405,6 +455,8 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       const tasks = validateTaskContent(file.text);
       const located = locateTask(tasks, locator);
       if (!located) throw new OperationError(409, "TASK_NOT_FOUND", "Task was not found");
+      requireTaskInSchedule(file.text, located);
+      requireSubtreeInSchedule(file.text, located);
       if (located.done === payload.done) {
         return {
           summary: `Set task done on ${date}`,
@@ -468,6 +520,8 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
           result: { path, alreadyDeleted: true },
         };
       }
+      requireTaskInSchedule(file.text, located);
+      requireSubtreeInSchedule(file.text, located);
       const deleted = deleteTaskSubtreeAtLine(file.text, located.lineNumber);
       if (deleted === file.text) {
         return { summary: `Delete task from ${date}`, additions: [], deletions: [], result: { path, alreadyDeleted: true } };
@@ -499,7 +553,7 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       if (!Array.isArray(payload.sessions) || payload.sessions.length === 0 || payload.sessions.length > 100) {
         throw new OperationError(400, "INVALID_FOCUS_SESSION", "Invalid focus session");
       }
-      validateTaskContent(file.text);
+      const fileTasks = validateTaskContent(file.text);
       const allWrites = payload.sessions.map((value) => {
         if (!value || typeof value !== "object") throw new OperationError(400, "INVALID_FOCUS_SESSION", "Invalid focus target");
         const item = value as Record<string, unknown>;
@@ -527,6 +581,13 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
           deletions: [],
           result: { path, content: file.text, sha: file.oid, sessionId, date },
         };
+      }
+      for (const write of writes) {
+        const located = locateTask(fileTasks, write.task);
+        if (!located) {
+          throw new OperationError(409, "TASK_NOT_FOUND", "Focus target task was not found");
+        }
+        requireTaskInSchedule(file.text, located);
       }
       let updated: string;
       try {
