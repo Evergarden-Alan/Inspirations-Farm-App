@@ -1,75 +1,31 @@
-# Inspirations Farm � Architecture
+# Inspirations Farm — Agent Notes
 
-Personal inspiration management system. GitHub repo (`Evergarden-Alan/Note`) = flat-file database (Obsidian vault). Next.js 16 App Router + React 19 + Tailwind v4 + shadcn/ui (base-nova).
+Personal inspiration + daily journal app. GitHub vault = flat-file database; Next.js 16 App Router + React 19 + Tailwind v4 + shadcn (base-nova). Start each session by reading `progress.txt` and `lessons.md`.
 
-## Rendering Architecture (Server-Side Streaming)
+## Architecture
+- Pages: `src/app/(workspace)/page.tsx` (`/`), `jottings/page.tsx`, `inspirations/page.tsx`; `src/app/login/page.tsx`; `src/proxy.ts` provides HTTP-level auth redirect.
+- Pages call `requirePageAuth()` before any loader (`src/lib/dashboard-loader.ts` -> `src/lib/data.ts`). `/` and `/jottings` read only the daily journal; `/inspirations` uses bounded concurrency reads.
+- Auth: `src/lib/auth-core.ts`, `src/lib/auth.ts`, `src/lib/login-rate-limit.ts`. Server verifies PIN and sets signed HttpOnly `farm_session`; browser never stores PIN. Login rate limiting uses Upstash REST and fails closed.
+- Read layer: `src/lib/github-client.ts` (no-store, bounded GET timeout/retry; no mutation retries) and `src/lib/github.ts` (parsing, bounded inspiration loading, per-file `parseError`). `read-metrics.ts` logs counts/duration/error classes only.
+- Write layer: only `POST /api/operations` -> `executeOperation` (`src/lib/operation-engine.ts`) -> `src/lib/operation-definitions.ts` -> single GraphQL `createCommitOnBranch` (`github-graphql.ts`). `operationId` + canonical digest gives idempotent receipts; HEAD conflicts retry at most 3 times; unknown result returns `pending_verification` and is never blindly replayed.
+- API routes: `/api/daily` GET, `/api/github` GET (`?archived=1` for archived), `/api/attachment` GET, `/api/operations` POST, `/api/operations/[operationId]` GET, auth routes. Legacy mutation handlers and Contents write helpers are gone.
+- Logical day boundary is **04:00 Asia/Shanghai**; `src/lib/logical-day.ts` + `logical-day-provider.tsx` keep `viewDate` until explicit switch.
+- Tasks use persistent `^if-<uuid>` IDs and strict locators (`markdown-utils.ts`); task writes are `addTask`, `addSubtask`, `setTaskDone`, `deleteTask`; `saveFocusSession` writes positive durations only. Focus v3 state in `focus-timer-state.ts`; cross-tab ownership in `focus-tab-owner.ts`.
+- Markdown rendering uses react-markdown + remark-gfm/math + rehype-sanitize + KaTeX (`output: "html"`). Client event/draft helpers are `content-events.ts`, `request-generation.ts`, `date-drafts.ts`.
+- `src/lib/sentry.ts` is console-only; no `@sentry/nextjs` SDK. External Hermes rollover source lives in `ops/hermes/` and is not run by this app.
 
+## Commands (from repo root)
+```bash
+npm --prefix inspirations-farm-app test
+npm --prefix inspirations-farm-app run typecheck
+npm --prefix inspirations-farm-app run lint
+npm --prefix inspirations-farm-app run build
+npm --prefix inspirations-farm-app run test:recovery
+python3 -B -m unittest discover -s ops/hermes -v
 ```
-Browser requests /
-  � page.tsx (Server Component, force-dynamic, no cache)
-    � <Home> (Client Component � PIN gate + sticky header)
-      � <Suspense fallback={<DashboardSkeleton />}>
-        � <DashboardContent> (Async Server Component)
-          � Promise.all([getTodos(), getInspirations()])
-          � Reconciliation (cross-reference completed tasks � active ideas)
-          � In-memory filter � pass to client components
-```
+Integration/E2E requires `.env.test.local`, `RUN_GITHUB_INTEGRATION=1`, exact `TEST_REPO_NAME=inspirations-farm-test-vault`, never real vault.
 
-- **Shell renders instantly** � header + skeleton streamed immediately
-- **Skeleton pulses** � `DashboardSkeleton` with `animate-pulse`, matches two-column grid
-- **Data fetched server-side** � bypasses API routes, calls GitHub direct via `GITHUB_PAT`
-- **Lock screen overlay** � `fixed inset-0 z-50` covers everything until PIN verified; data loads underneath regardless
-
-## Key Files
-
-| File | Role |
-|------|------|
-| `src/app/page.tsx` | Server Component shell � `dynamic = 'force-dynamic'`, composes Home + Suspense + DashboardContent |
-| `src/app/home.tsx` | Client Component � PIN lock overlay + sticky header |
-| `src/app/dashboard-content.tsx` | Async Server Component � `Promise.all` fetch + reconciliation + child rendering |
-| `src/app/dashboard-skeleton.tsx` | Client Component � `animate-pulse` skeleton for Suspense fallback |
-| `src/app/daily-dashboard.tsx` | Client Component � daily journal tasks (accepts `initialDaily` prop) |
-| `src/app/inspiration-feed.tsx` | Client Component � inspiration pool (accepts `initialItems` prop) |
-| `src/app/jottings-card.tsx` | Client Component � daily notes (accepts `initialNotes` prop) |
-| `src/app/lock-screen.tsx` | Client Component � PIN entry form |
-| `src/lib/github.ts` | GitHub REST API client � all `fetch()` calls use `cache: 'no-store'` |
-| `src/lib/data.ts` | Server-side data layer � `getTodos()`, `getInspirations()`, `syncCompletedIdeas()` |
-| `src/lib/api.ts` | Client-side `apiFetch()` wrapper � attaches `x-app-pin` header |
-| `src/lib/beijing-time.ts` | Beijing timezone (UTC+8) date utilities |
-| `src/lib/cascade.ts` | Task toggle with parent-child cascade |
-| `src/app/api/github/route.ts` | Inspiration CRUD API (POST/PUT/DELETE/PATCH) |
-| `src/app/api/daily/route.ts` | Daily journal CRUD API |
-
-## Data Flow
-
-### Initial Page Load (Server-Side)
-1. `page.tsx` renders `<Home><Suspense><DashboardContent/></Suspense></Home>`
-2. `DashboardContent` calls `Promise.all([getTodos(), getInspirations()])` � direct GitHub API
-3. Reconciliation: finds completed tasks with `sourceIdeaId` � `syncCompletedIdeas()` if needed
-4. In-memory filter: removes synced ideas from array
-5. Streams resolved data as props to `DailyDashboard` / `InspirationFeed` / `JottingsCard`
-6. `Home` overlays `LockScreen` (z-50) until PIN verified
-
-### Mutations (Client-Side)
-All writes go through API routes: `apiFetch()` � `/api/github` or `/api/daily` � PIN validation � GitHub API.
-Client components manage own state after initial SSR seed.
-Events (`daily:updated`, `inspiration:updated`, `auth:expired`) trigger re-fetches across components.
-
-## Caching
-- `src/lib/github.ts`: `githubFetch()` uses `cache: 'no-store'` � every call hits GitHub fresh
-- `src/app/page.tsx`: `dynamic = 'force-dynamic'` + `revalidate = 0`
-- No ISR, no static generation, no client-side cache
-
-## Environment Variables
-- `GITHUB_PAT` � GitHub personal access token (repo scope)
-- `REPO_OWNER` � GitHub username/org
-- `REPO_NAME` � repository name
-- `APP_PIN` � lock screen PIN
-
-## Styling
-- Tailwind v4 (CSS-based config in `globals.css`)
-- `tw-animate-css` for animations
-- shadcn/ui base-nova (Base UI React primitives)
-- `@tailwindcss/typography` for markdown prose
-- Markdown render: `react-markdown` + `remark-gfm` + `remark-math` + `rehype-katex` (KaTeX) — inline `$...$`, block `$$...$$`; KaTeX CSS `@import`ed globally in `globals.css`; `rehypeKatex` uses `output: "html"` to avoid exposed MathML/source text
-- Geist Sans + Geist Mono fonts
+## Guardrails
+- Never print/commit secrets, PATs, sessions, or private note content; do not read real vault for tests.
+- Every reviewed bug gets an exact fixture/regression test first; preserve raw markdown via AST/splice rather than re-serializing.
+- Keep `progress.txt` / `lessons.md` updated; do not remove persistent task IDs or rewrite Git history for recovery.

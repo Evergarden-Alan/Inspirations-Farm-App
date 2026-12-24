@@ -1,138 +1,41 @@
-# Inspirations Farm
+# Inspirations Farm App
 
-A personal inspiration management dashboard backed by a GitHub-hosted Obsidian vault. The app captures ideas, daily jottings, and daily tasks, then renders them as Markdown in a Next.js dashboard.
+Next.js 16 App Router application for a private Obsidian-vault-backed inspiration and daily journal workspace.
 
-## Tech Stack
+## Actual Surface
 
-- Next.js 16 App Router
-- React 19
-- TypeScript
-- Tailwind CSS v4
-- shadcn/ui + Base UI React primitives
-- GitHub REST API as the flat-file persistence layer
-- `react-markdown` with GitHub-Flavored Markdown and KaTeX math rendering
+- Pages: `/` (today's journal dashboard), `/jottings`, `/inspirations`, `/login`.
+- Read APIs: `GET /api/daily?date=...`, `GET /api/github` (`?archived=1` for archived), `GET /api/attachment?file=...`.
+- Auth: `POST /api/auth/unlock`, `POST /api/auth/logout`; signed `farm_session` HttpOnly cookie with server-side PIN verification and Upstash-backed rate limiting.
+- Write API: `POST /api/operations` and `GET /api/operations/[operationId]`. Every mutation uses an `operationId`, canonical digest, `baseRevision`/HEAD check, and one atomic GraphQL `createCommitOnBranch` commit. Unknown outcomes return `pending_verification`; clients never blindly replay mutations.
+- Legacy `/api/daily`, `/api/github`, `/api/attachment` mutation handlers and the old Contents write layer are removed.
 
-## Features
+## Logical Day and Data
 
-- Inspiration pool with priority, tags, completion, deletion, and append-only patches
-- Daily dashboard with tasks, nested subtasks, rollover markers, and parent-child completion cascade
-- Daily jottings timeline
-- PIN-gated client shell
-- Server-side data loading with dynamic rendering and no-store GitHub fetches
-- Markdown rendering with:
-  - GitHub-Flavored Markdown via `remark-gfm`
-  - Inline math via `$...$`
-  - Block math via `$$...$$`
-  - KaTeX styling loaded globally from `katex/dist/katex.min.css`
+- Logical day boundary is **04:00 Asia/Shanghai**. Crossing it shows a prompt; `viewDate` changes only by explicit user action.
+- `GET /` and `/jottings` read only the daily journal; `/inspirations` loads inspiration files with bounded concurrency (default 8), per-file timeout, and per-file `parseError` isolation.
+- Read errors are retried only for safe GET/HEAD requests with bounded timeout/retry; request metrics log only counts, duration, and error categories (never note content or secrets).
+- Daily rollover at 07:30 Beijing time is an **external Hermes task** (source review copy in `ops/hermes/`; production scheduling/running is outside this app and not locally verified). This app has no built-in cron.
 
-## Markdown Math Support
+## Environment
 
-All `ReactMarkdown` renderers are configured with:
+Copy `.env.example` to `.env.local` and fill values. Required for server security: `GITHUB_PAT`, `REPO_OWNER`, `REPO_NAME`, `AUTH_SECRET` (>=32 bytes), `APP_PIN` (unlock value; never stored in browser), `APP_ORIGIN`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (or fail-closed behavior). Optional: `REPO_BRANCH`, `ATTACHMENTS_DIR`, `DIARY_TEMPLATE_PATH`, `GITHUB_READ_TIMEOUT_MS`, `TRUST_PROXY_IP_HEADERS`. Set `NEXT_PUBLIC_SENTRY_DSN` only with the understanding that `src/lib/sentry.ts` currently logs to console only and does not install an SDK.
 
-```tsx
-remarkPlugins={[remarkGfm, remarkMath]}
-rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false, output: "html" }]]}
-```
+Never point local development at the real production vault for writes. Integration tests require `.env.test.local` with `RUN_GITHUB_INTEGRATION=1`, exact `TEST_REPO_NAME=inspirations-farm-test-vault`, and `TEST_*` variables.
 
-The `output: "html"` option forces KaTeX to emit visual HTML only, avoiding exposed trailing MathML/source text such as `{\displaystyle O(1)}` in compact prose contexts.
-
-Example content:
-
-```markdown
-Inline formula: $E = mc^2$
-
-Block formula:
-
-$$
-\int_{-\infty}^{\infty} e^{-x^2} dx = \sqrt{\pi}
-$$
-```
-
-## Getting Started
-
-Install dependencies:
+## Commands
 
 ```bash
-npm install
-```
-
-Run the development server from this directory:
-
-```bash
+npm test              # node:test unit/contract suite
+npm run typecheck
+npm run lint
+npm run build
 npm run dev
+npm run test:recovery # isolated synthetic recovery drill
 ```
 
-Or from the repository root:
+From repository root prefix with `npm --prefix inspirations-farm-app ...`. Integration commands (`test:github`, `test:operations`, `test:task-operations`, `test:e2e`) require the isolated test vault environment.
 
-```bash
-npm --prefix inspirations-farm-app run dev
-```
+## Recovery
 
-Open [http://localhost:3000](http://localhost:3000).
-
-## Environment Variables
-
-Create `inspirations-farm-app/.env.local` with the required values:
-
-```env
-GITHUB_PAT=your_github_token
-REPO_OWNER=your_github_owner_or_org
-REPO_NAME=your_vault_repo_name
-APP_PIN=your_pin
-```
-
-> **Important:** The development server writes through the same API routes as production. If `.env.local` points at your real GitHub vault, creating, editing, completing, or deleting items in local dev will update the real repository.
-
-## Common Commands
-
-```bash
-npm run dev      # start local development server
-npm run build    # create a production build
-npm run start    # start the production server
-npm run lint     # run ESLint
-```
-
-From the repository root, prefix commands with the app directory:
-
-```bash
-npm --prefix inspirations-farm-app run build
-```
-
-## Project Structure
-
-```text
-src/app/page.tsx                Server component shell
-src/app/home.tsx                Client shell with PIN lock
-src/app/dashboard-content.tsx   Server-side data loading and reconciliation
-src/app/daily-dashboard.tsx     Daily tasks UI and Markdown task text rendering
-src/app/inspiration-feed.tsx    Inspiration pool and patch rendering
-src/app/jottings-card.tsx       Daily jottings Markdown rendering
-src/app/globals.css             Tailwind, shadcn, animation, and KaTeX global CSS
-src/lib/github.ts               GitHub API client and Markdown parsing helpers
-src/lib/data.ts                 Server-side data layer
-src/lib/api.ts                  Client-side API wrapper with PIN header
-```
-
-## Verification
-
-After changing Markdown rendering or dependencies, run from the repository root:
-
-```bash
-npm --prefix inspirations-farm-app exec -- tsc -p inspirations-farm-app/tsconfig.json --noEmit
-npm --prefix inspirations-farm-app run build
-```
-
-To manually verify KaTeX rendering, add test Markdown in a safe test repository or a disposable entry:
-
-```markdown
-Inline: $O(1)$ and $\frac{a}{b}$
-
-$$
-\begin{pmatrix}
-1 & 2 \\
-3 & 4
-\end{pmatrix}
-$$
-```
-
-Confirm the formulas render visually and no raw trailing text such as `{\displaystyle ...}` appears after them.
+See `docs/plan/inspirations-farm-v2/recovery.md` for stop-writes, pending receipts, Git-history-only restore, media/task-ID preservation, browser-local state boundary, and V17 degradation behavior. Sentry is console-only; there is no production error-reporting SDK in this baseline.
