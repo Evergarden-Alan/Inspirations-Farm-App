@@ -8,6 +8,7 @@
 
 import { clearAttachmentObjectUrls } from "./attachment-cache";
 import type { OperationKind } from "./operation-engine";
+import { createOperationId } from "./operation-id";
 import { captureError } from "./sentry";
 
 export class AuthError extends Error {
@@ -91,7 +92,7 @@ export async function apiOperation(
   payload: unknown = {},
   options: OperationCallOptions = {},
 ): Promise<OperationResponse> {
-  const operationId = options.operationId ?? crypto.randomUUID();
+  const operationId = options.operationId ?? createOperationId();
   try {
     const res = await apiFetch("/api/operations", {
       method: "POST",
