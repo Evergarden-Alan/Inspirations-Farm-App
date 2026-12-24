@@ -1,0 +1,1297 @@
+[
+  {
+    "name": "point",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": true
+  },
+  {
+    "name": "complete-empty",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": []
+    },
+    "accepted": true
+  },
+  {
+    "name": "partial-empty",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "partial",
+      "slots": []
+    },
+    "accepted": true
+  },
+  {
+    "name": "overlap",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-24",
+          "title": "跨日",
+          "startsAt": "2026-12-24T03:50:00+08:00",
+          "endsAt": "2026-12-24T04:10:00+08:00"
+        }
+      ]
+    },
+    "accepted": true
+  },
+  {
+    "name": "left-edge",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-24",
+          "title": "左边界",
+          "startsAt": "2026-12-24T04:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": true
+  },
+  {
+    "name": "wrong-date",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-25",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "duplicate",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "wrong-local",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-24",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "invalid-clock",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T25:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "right-edge",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "右边界",
+          "startsAt": "2026-12-25T04:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "end-at-left",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-24",
+          "title": "止于左边界",
+          "startsAt": "2026-12-24T03:50:00+08:00",
+          "endsAt": "2026-12-24T04:00:00+08:00"
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "reversed",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "倒序",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": "2026-12-25T00:00:00+08:00"
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "too-many",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "r0",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务0",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r1",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务1",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r2",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务2",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r3",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务3",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r4",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务4",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r5",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务5",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r6",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务6",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r7",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务7",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r8",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务8",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r9",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务9",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r10",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务10",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r11",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务11",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r12",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务12",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r13",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务13",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r14",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务14",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r15",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务15",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r16",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务16",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r17",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务17",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r18",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务18",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r19",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务19",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r20",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务20",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r21",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务21",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r22",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务22",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r23",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务23",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r24",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务24",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r25",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务25",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r26",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务26",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r27",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务27",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r28",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务28",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r29",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务29",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r30",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务30",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r31",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务31",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r32",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务32",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r33",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务33",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r34",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务34",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r35",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务35",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r36",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务36",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r37",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务37",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r38",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务38",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r39",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务39",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r40",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务40",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r41",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务41",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r42",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务42",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r43",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务43",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r44",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务44",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r45",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务45",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r46",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务46",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r47",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务47",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r48",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务48",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r49",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务49",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r50",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务50",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r51",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务51",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r52",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务52",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r53",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务53",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r54",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务54",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r55",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务55",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r56",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务56",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r57",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务57",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r58",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务58",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r59",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务59",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r60",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务60",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r61",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务61",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r62",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务62",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r63",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务63",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r64",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务64",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r65",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务65",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r66",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务66",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r67",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务67",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r68",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务68",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r69",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务69",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r70",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务70",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r71",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务71",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r72",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务72",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r73",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务73",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r74",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务74",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r75",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务75",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r76",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务76",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r77",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务77",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r78",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务78",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r79",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务79",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r80",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务80",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r81",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务81",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r82",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务82",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r83",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务83",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r84",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务84",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r85",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务85",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r86",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务86",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r87",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务87",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r88",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务88",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r89",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务89",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r90",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务90",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r91",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务91",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r92",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务92",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r93",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务93",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r94",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务94",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r95",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务95",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r96",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务96",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r97",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务97",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r98",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务98",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r99",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务99",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r100",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务100",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r101",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务101",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r102",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务102",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r103",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务103",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r104",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务104",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r105",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务105",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r106",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务106",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r107",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务107",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r108",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务108",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r109",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务109",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r110",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务110",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r111",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务111",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r112",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务112",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r113",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务113",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r114",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务114",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r115",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务115",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r116",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务116",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r117",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务117",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r118",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务118",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r119",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务119",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r120",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务120",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r121",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务121",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r122",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务122",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r123",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务123",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r124",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务124",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r125",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务125",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r126",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务126",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r127",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务127",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        },
+        {
+          "ruleId": "r128",
+          "slotId": "s",
+          "localStartDate": "2026-12-25",
+          "title": "任务128",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ]
+    },
+    "accepted": false
+  },
+  {
+    "name": "extra-field",
+    "target": "2026-12-24",
+    "body": {
+      "date": "2026-12-24",
+      "revision": "s12",
+      "coverage": "complete",
+      "slots": [
+        {
+          "ruleId": "demo",
+          "slotId": "review",
+          "localStartDate": "2026-12-25",
+          "title": "深夜整理",
+          "startsAt": "2026-12-25T01:00:00+08:00",
+          "endsAt": null
+        }
+      ],
+      "extra": true
+    },
+    "accepted": false
+  }
+]
