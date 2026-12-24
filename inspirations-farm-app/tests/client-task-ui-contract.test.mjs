@@ -17,13 +17,26 @@ test("daily dashboard uses target-value task operations and never full-document 
   assert.ok(!daily.includes("insertIntoDailySection"));
 });
 
-test("daily dashboard validates initialDaily against viewDate and guards stale async mutations", () => {
+test("daily dashboard uses explicit DaySnapshot states and guards stale async work", () => {
   const daily = read("../src/features/daily/daily-dashboard.tsx");
   const page = read("../src/app/(workspace)/page.tsx");
-  assert.match(daily, /initialDate/);
-  assert.match(daily, /initialMatchesView/);
+  assert.match(daily, /DaySnapshot/);
+  assert.match(daily, /loadingDaySnapshot/);
+  assert.match(daily, /errorDaySnapshot/);
+  assert.match(daily, /responseToDaySnapshot/);
+  assert.match(daily, /isReadySnapshotFor/);
+  assert.match(daily, /previousReadyDate/);
+  assert.match(daily, /snapshotEpochRef/);
+  assert.match(daily, /requestEpoch/);
   assert.match(daily, /dateRef/);
   assert.match(daily, /if \(dateRef\.current !== requestDate\) return/);
+  assert.ok(!daily.includes("interface DailyState"));
+  assert.ok(!daily.includes("const [loading, setLoading]"));
+  assert.match(daily, /读取失败/);
+  assert.match(daily, /重试/);
+  assert.match(daily, /返回/);
+  assert.match(daily, /gateRef\.current\.cancel\(\)/);
+  assert.match(page, /initialSnapshot=/);
   assert.match(page, /initialDate=/);
 });
 

@@ -51,7 +51,8 @@ test("daily updates keep jottings baseRevision synchronized", () => {
 test("daily pending operations are surfaced and verified before replay", () => {
   const daily = read("../src/features/daily/daily-dashboard.tsx");
   assert.match(daily, /getOperationStatus/);
-  assert.match(daily, /pendingOperationId/);
+  assert.match(daily, /pendingOperation/);
+  assert.match(daily, /targetDate/);
   assert.match(daily, /核对结果/);
   assert.ok(!daily.includes('result.state === "pending_verification" ? 503'));
 });
