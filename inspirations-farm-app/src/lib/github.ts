@@ -7,6 +7,14 @@
  */
 
 import { parseBeijingTime } from "./time";
+import { mapWithConcurrency } from "./bounded-map";
+import {
+  classifyReadError,
+  logReadSummary,
+  recordGitHubError,
+  recordGitHubRequest,
+  withReadMetrics,
+} from "./read-metrics";
 import {
   getConfig,
   githubFetch,
@@ -108,21 +116,20 @@ export async function listInspirations(): Promise<FileListItem[]> {
 }
 
 /** Fetch and decode a single file's raw text content from the repo */
-export async function getFileContent(filePath: string): Promise<string> {
+export async function getFileContent(filePath: string, signal?: AbortSignal): Promise<string> {
   const { owner, repo } = getConfig();
 
   if (filePath.includes("..") || filePath.startsWith("/")) {
     throw new Error(`Invalid file path: ${filePath}`);
   }
 
-  console.log(`[getFileContent] Fetching ${filePath}`);
   const data = await githubFetch<{ content: string; encoding: string }>(
-    `/repos/${owner}/${repo}/contents/${filePath}`
+    `/repos/${owner}/${repo}/contents/${filePath}`,
+    signal ? { signal } : {},
   );
   if (data.encoding !== "base64") {
     throw new Error(`Unexpected encoding: ${data.encoding}`);
   }
-  console.log(`[getFileContent] OK → ${filePath} (${data.content.length} chars b64)`);
   return decodeBase64(data.content);
 }
 
@@ -182,29 +189,93 @@ export function parseInspirationFile(
   }
 }
 
+export interface InspirationLoadOptions {
+  concurrency?: number;
+  perFileTimeoutMs?: number;
+}
+
+async function withTimeout<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  milliseconds: number,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = Object.assign(new Error("Read timed out"), { name: "TimeoutError" });
+      controller.abort(error);
+      reject(error);
+    }, milliseconds);
+  });
+  const operation = Promise.resolve().then(() => start(controller.signal));
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    controller.abort();
+    await operation.catch(() => undefined);
+  }
+}
+
+/** Load inspiration files with bounded concurrency; per-file failures remain
+ *  visible as parseError items instead of failing the whole batch. */
+export async function loadInspirationsFromFiles(
+  files: FileListItem[],
+  loadRaw: (path: string, signal?: AbortSignal) => Promise<string>,
+  options: InspirationLoadOptions = {},
+): Promise<InspirationItem[]> {
+  const concurrency = options.concurrency ?? 8;
+  const timeoutMs = options.perFileTimeoutMs ?? 8_000;
+  return mapWithConcurrency(files, concurrency, async (file) => {
+    try {
+      const raw = await withTimeout((signal) => loadRaw(file.path, signal), timeoutMs);
+      return parseInspirationFile(file, raw);
+    } catch (error) {
+      const category = classifyReadError(error);
+      recordGitHubError(category);
+      const base = file.name.replace(/\.md$/, "");
+      return {
+        name: file.name,
+        path: file.path,
+        sha: file.sha,
+        id: base,
+        title: file.name,
+        createdAt: base,
+        status: "active",
+        priority: "p2",
+        tags: [],
+        content: "",
+        parseError: category === "timeout" ? "Read timed out" : `Load failed: ${category}`,
+      };
+    }
+  });
+}
+
 /** List inspirations with full content and parsed metadata. Bad files are
  *  returned with parseError instead of failing the whole batch. */
 export async function listInspirationsWithContent(
-  options: { includeCompleted?: boolean } = {},
+  options: { includeCompleted?: boolean } & InspirationLoadOptions = {},
 ): Promise<InspirationItem[]> {
   const files = await listInspirations();
 
-  const items = (
-    await Promise.all(
-      files.map(async (f) => {
-        try {
-          return parseInspirationFile(f, await getFileContent(f.path));
-        } catch (error) {
-          return parseInspirationFile(f, `---\n[broken: ${error instanceof Error ? error.message : "load error"}`);
-        }
-      })
-    )
-  ).filter((item) => options.includeCompleted || item.status !== "completed");
-
-  items.sort(
-    (a, b) => parseBeijingTime(b.createdAt).getTime() - parseBeijingTime(a.createdAt).getTime()
+  const { result, summary } = await withReadMetrics(
+    "listInspirations",
+    files.length,
+    async () => {
+      recordGitHubRequest();
+      return loadInspirationsFromFiles(files, getFileContent, {
+        concurrency: options.concurrency ?? 8,
+        perFileTimeoutMs: options.perFileTimeoutMs ?? 8_000,
+      });
+    },
   );
+  logReadSummary(summary);
 
+  const items = result
+    .filter((item) => options.includeCompleted || item.status !== "completed")
+    .sort(
+      (a, b) => parseBeijingTime(b.createdAt).getTime() - parseBeijingTime(a.createdAt).getTime()
+    );
   return items;
 }
 
@@ -229,9 +300,6 @@ export async function getDailyJournal(date: string): Promise<DailyJournal> {
     const { frontmatter } = parseMarkdown(raw);
 
     const tasks = parseTasks(raw);
-    console.log(
-      `[getDailyJournal] ${date}.md exists (sha=${data.sha}, ${tasks.length} tasks)`
-    );
 
     return {
       exists: true,
@@ -244,10 +312,9 @@ export async function getDailyJournal(date: string): Promise<DailyJournal> {
     };
   } catch (err: unknown) {
     if (err instanceof Error && err.message.includes("404")) {
-      console.log(`[getDailyJournal] ${date}.md not found (404)`);
       return { exists: false };
     }
-    console.error(`[getDailyJournal] ${date}.md error:`, err);
+    console.warn("[daily-read] failed", { category: classifyReadError(err) });
     throw err;
   }
 }
@@ -263,10 +330,7 @@ export async function loadDiaryTemplate(date: string): Promise<string> {
       .replace(/\{\{DATE:YYYY-MM-DD\}\}/g, date)
       .replace(/\{\{date\}\}/g, date);
   } catch (err) {
-    console.warn(
-      `[loadDiaryTemplate] Template not found at ${DIARY_TEMPLATE_PATH}, using fallback:`,
-      err instanceof Error ? err.message : err
-    );
+    console.warn("[template-read] using fallback", { category: classifyReadError(err) });
     return [
       "---",
       "tags:",

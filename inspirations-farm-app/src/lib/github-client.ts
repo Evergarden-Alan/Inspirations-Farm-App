@@ -7,7 +7,20 @@
  * markdown-utils.ts respectively.
  */
 
+import { classifyReadError, recordGitHubError, recordGitHubRequest } from "./read-metrics";
+
 const GITHUB_API = (process.env.GITHUB_API_BASE_URL ?? "https://api.github.com").replace(/\/+$/, "");
+const DEFAULT_READ_TIMEOUT_MS = 10_000;
+const MAX_READ_RETRIES = 2;
+
+function readTimeoutMs(): number {
+  const configured = Number(process.env.GITHUB_READ_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_READ_TIMEOUT_MS;
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
 
 /** Read GitHub credentials + repo target from the environment. */
 export function getConfig() {
@@ -34,8 +47,7 @@ export class GitHubApiError extends Error {
   }
 }
 
-/** Error thrown when a GitHub write conflicts (HTTP 409) — the file's blob SHA
- *  changed between our GET and PUT. Callers can catch this and retry. */
+/** Error thrown when GitHub reports a conflict (HTTP 409). */
 export class GitHubConflictError extends GitHubApiError {
   constructor(message: string) {
     super(message, 409);
@@ -59,60 +71,96 @@ export class GitHubRateLimitError extends GitHubApiError {
   }
 }
 
-/** Parameterised variant of githubFetch for callers targeting a repo other
- *  than the default vault (REPO_OWNER/REPO_NAME). Same auth headers, base
- *  URL, and error mapping as githubFetch. */
+function githubResponseError(res: Response): GitHubApiError {
+  const safeMessage = `GitHub API error ${res.status}`;
+  if (res.status === 409) return new GitHubConflictError(safeMessage);
+  if (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0") {
+    const resetSec = Number(res.headers.get("x-ratelimit-reset"));
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      return new GitHubRateLimitError(new Date(resetSec * 1000));
+    }
+  }
+  return new GitHubApiError(safeMessage, res.status);
+}
+
 export async function githubFetchFor<T = unknown>(
   creds: { pat: string },
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  return readRequestWithPat<T>(
+    creds.pat,
+    path,
+    options,
+    "application/vnd.github+json",
+    (res) => res.json() as Promise<T>,
+  );
+}
+
+async function readRequestWithPat<T>(
+  pat: string,
+  path: string,
+  options: RequestInit,
+  accept: string,
+  parse: (res: Response) => Promise<T>,
+): Promise<T> {
   const url = `${GITHUB_API}${path}`;
+  const method = (options.method ?? "GET").toUpperCase();
+  const canRetry = method === "GET" || method === "HEAD";
+  const attempts = canRetry ? MAX_READ_RETRIES + 1 : 1;
+  let lastError: unknown;
 
-  const res = await fetch(url, {
-    ...options,
-    cache: "no-store",
-    headers: {
-      Authorization: `Bearer ${creds.pat}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...options.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const body = await res.text();
-    const safeMessage = `GitHub API error ${res.status}`;
-
-    // Log full error server-side for debugging, but only expose sanitized
-    // message to client to prevent leaking tokens, file paths, or internal details
-    console.error(`[githubFetchFor] ${path}:`, body.slice(0, 500));
-
-    // 409 = stale SHA (someone wrote between our GET and PUT). Surface as a
-    // typed error so callers can re-fetch the SHA and retry the write.
-    if (res.status === 409) {
-      throw new GitHubConflictError(safeMessage);
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    recordGitHubRequest();
+    const timeoutSignal = AbortSignal.timeout(readTimeoutMs());
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...options,
+        signal,
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${pat}`,
+          Accept: accept,
+          "X-GitHub-Api-Version": "2022-11-28",
+          ...options.headers,
+        },
+      });
+    } catch (error) {
+      lastError = error;
+      recordGitHubError(classifyReadError(error));
+      if (canRetry && attempt < attempts - 1) {
+        await sleep(150 * Math.pow(2, attempt));
+        continue;
+      }
+      throw error;
     }
-    // 403 + remaining:0 = hourly quota exhausted (GitHub rate-limits with 403,
-    // not 429) — say so, or it masquerades as a permissions problem.
-    if (
-      res.status === 403 &&
-      res.headers.get("x-ratelimit-remaining") === "0"
-    ) {
-      const resetSec = Number(res.headers.get("x-ratelimit-reset"));
-      if (Number.isFinite(resetSec) && resetSec > 0) {
-        throw new GitHubRateLimitError(new Date(resetSec * 1000));
+
+    if (res.ok) {
+      try {
+        return await parse(res);
+      } catch (error) {
+        recordGitHubError(classifyReadError(error));
+        throw error;
       }
     }
-    throw new GitHubApiError(safeMessage, res.status);
+
+    const error = githubResponseError(res);
+    recordGitHubError(classifyReadError(error));
+    if (error instanceof GitHubRateLimitError || error instanceof GitHubConflictError) throw error;
+    if (canRetry && attempt < attempts - 1 && (res.status >= 500 || res.status === 408 || res.status === 429)) {
+      await sleep(150 * Math.pow(2, attempt));
+      continue;
+    }
+    throw error;
   }
 
-  return res.json() as Promise<T>;
+  throw lastError instanceof Error ? lastError : new Error("GitHub read failed");
 }
 
 /** Authorised fetch wrapper for the GitHub REST API. Centralises the base URL,
- *  auth header, API version, and no-store caching. Throws GitHubConflictError
- *  on 409 (so callers can retry) and a plain Error on other non-2xx statuses. */
+ *  auth header, API version, bounded GET retry and no-store caching. */
 export async function githubFetch<T = unknown>(
   path: string,
   options: RequestInit = {}
@@ -130,30 +178,13 @@ export async function githubFetchRaw(
   options: RequestInit = {}
 ): Promise<ArrayBuffer> {
   const { pat } = getConfig();
-  const url = `${GITHUB_API}${path}`;
-
-  const res = await fetch(url, {
-    ...options,
-    cache: "no-store",
-    headers: {
-      Authorization: `Bearer ${pat}`,
-      Accept: "application/vnd.github.raw",
-      "X-GitHub-Api-Version": "2022-11-28",
-      ...options.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const body = await res.text();
-    const safeMessage = `GitHub API error ${res.status}`;
-    console.error(`[githubFetchRaw] ${path}:`, body.slice(0, 500));
-    if (res.status === 409) {
-      throw new GitHubConflictError(safeMessage);
-    }
-    throw new GitHubApiError(safeMessage, res.status);
-  }
-
-  return res.arrayBuffer();
+  return readRequestWithPat<ArrayBuffer>(
+    pat,
+    path,
+    options,
+    "application/vnd.github.raw",
+    (res) => res.arrayBuffer(),
+  );
 }
 
 // ── Base64 codec (GitHub Contents API exchanges base64-encoded UTF-8) ────

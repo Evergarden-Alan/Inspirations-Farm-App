@@ -26,8 +26,8 @@ import {
   createTaskLocator,
   locateTask,
   parseTasks,
-} from "@/lib/github";
-import type { DailyTask } from "@/lib/github";
+  type DailyTask,
+} from "@/lib/markdown-utils";
 import {
   clearFocusTimerState,
   createFocusTimerState,
