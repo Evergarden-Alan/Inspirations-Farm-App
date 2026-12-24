@@ -26,6 +26,7 @@ import {
   createTaskLocator,
   locateTask,
   type DailyTask,
+  type DailyTaskLocator,
 } from "@/lib/markdown-utils";
 import {
   clearFocusTimerState,
@@ -63,6 +64,30 @@ interface PendingOperationRecord {
   targetDate: string;
   kind: OperationKind;
   targetId?: string | null;
+}
+
+interface TaskDraft {
+  newTask: string;
+  taskPriority: Priority;
+  subText: string;
+  subtaskTarget: DailyTaskLocator | null;
+}
+
+const EMPTY_TASK_DRAFT: TaskDraft = {
+  newTask: "",
+  taskPriority: "p2",
+  subText: "",
+  subtaskTarget: null,
+};
+
+function sameTaskTarget(
+  left: DailyTaskLocator | null,
+  right: DailyTaskLocator | null
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left.taskId || right.taskId) return left.taskId === right.taskId;
+  return left.lineNumber === right.lineNumber && left.text === right.text;
 }
 
 interface FocusSession {
@@ -150,12 +175,9 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const snapshotEpochRef = useRef(0);
   const [previousReadyDate, setPreviousReadyDate] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
-  const [newTask, setNewTask] = useState("");
-  const [taskPriority, setTaskPriority] = useState<Priority>("p2");
+  const [draftsByDate, setDraftsByDate] = useState<Record<string, TaskDraft>>({});
   const [errorsByDate, setErrorsByDate] = useState<Record<string, string | null>>({});
-  const [pendingOperation, setPendingOperation] = useState<PendingOperationRecord | null>(null);
-  const [addSubFor, setAddSubFor] = useState<number | null>(null);
-  const [subText, setSubText] = useState("");
+  const [pendingOperations, setPendingOperations] = useState<PendingOperationRecord[]>([]);
   const [deleteConfirmFor, setDeleteConfirmFor] = useState<number | null>(null);
   const [deletingTaskId, setDeletingTaskId] = useState<number | null>(null);
   const [taskMenuFor, setTaskMenuFor] = useState<number | null>(null);
@@ -169,10 +191,75 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const loadedDateRef = useRef(date);
   const dateRef = useRef(date);
 
+  const currentDraft = draftsByDate[date] ?? EMPTY_TASK_DRAFT;
+  const newTask = currentDraft.newTask;
+  const taskPriority = currentDraft.taskPriority;
+  const subText = currentDraft.subText;
   const error = errorsByDate[date] ?? null;
   const isPendingForDate = (targetDate: string) =>
-    pendingOperation?.targetDate === targetDate;
+    pendingOperations.some((record) => record.targetDate === targetDate);
   const busy = acting || isPendingForDate(date);
+
+  function updateDraft(targetDate: string, patch: Partial<TaskDraft>) {
+    setDraftsByDate((prev) => ({
+      ...prev,
+      [targetDate]: { ...EMPTY_TASK_DRAFT, ...prev[targetDate], ...patch },
+    }));
+  }
+
+  function clearTaskDraftAfterWrite(
+    targetDate: string,
+    submittedRaw: string,
+    submittedPriority: Priority
+  ) {
+    if (dateRef.current !== targetDate) return;
+    setDraftsByDate((prev) => {
+      const current = { ...EMPTY_TASK_DRAFT, ...prev[targetDate] };
+      if (
+        current.newTask !== submittedRaw ||
+        current.taskPriority !== submittedPriority
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [targetDate]: { ...current, newTask: "", taskPriority: "p2" },
+      };
+    });
+  }
+
+  function clearSubtaskDraftAfterWrite(
+    targetDate: string,
+    submittedRaw: string,
+    submittedTarget: DailyTaskLocator
+  ) {
+    if (dateRef.current !== targetDate) return;
+    setDraftsByDate((prev) => {
+      const current = { ...EMPTY_TASK_DRAFT, ...prev[targetDate] };
+      if (
+        current.subText !== submittedRaw ||
+        !sameTaskTarget(current.subtaskTarget, submittedTarget)
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [targetDate]: { ...current, subText: "", subtaskTarget: null },
+      };
+    });
+  }
+
+  function clearSubtaskDraftForDate(targetDate: string) {
+    if (dateRef.current !== targetDate) return;
+    setDraftsByDate((prev) => {
+      const current = { ...EMPTY_TASK_DRAFT, ...prev[targetDate] };
+      if (!current.subText && current.subtaskTarget === null) return prev;
+      return {
+        ...prev,
+        [targetDate]: { ...current, subText: "", subtaskTarget: null },
+      };
+    });
+  }
 
   const commitSnapshot = useCallback((next: DaySnapshot) => {
     snapshotRef.current = next;
@@ -218,7 +305,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     targetId: string | null = null
   ) {
     if (!operationId) return;
-    setPendingOperation({ operationId, targetDate, kind, targetId });
+    setPendingOperations((prev) =>
+      prev.some((record) => record.operationId === operationId)
+        ? prev
+        : [...prev, { operationId, targetDate, kind, targetId }]
+    );
     setErrorForDate(targetDate, null);
   }
 
@@ -287,16 +378,17 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     return true;
   }
 
-  async function handleVerifyPending() {
-    if (!pendingOperation || acting) return;
-    const record = pendingOperation;
+  async function handleVerifyPending(record: PendingOperationRecord) {
+    if (acting) return;
     const requestDate = record.targetDate;
     setActing(true);
     setErrorForDate(requestDate, null);
     try {
       const status = await getOperationStatus(record.operationId);
       if (status.state === "committed") {
-        setPendingOperation(null);
+        setPendingOperations((prev) =>
+          prev.filter((candidate) => candidate.operationId !== record.operationId)
+        );
         if (dateRef.current === requestDate) {
           await loadDay(requestDate);
         }
@@ -364,10 +456,6 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       isReadySnapshotFor(previousSnapshot, previousDate) ? previousDate : null
     );
     gateRef.current.cancel();
-    setNewTask("");
-    setTaskPriority("p2");
-    setAddSubFor(null);
-    setSubText("");
     setDeleteConfirmFor(null);
     setDeletingTaskId(null);
     setTaskMenuFor(null);
@@ -526,8 +614,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       const latest = snapshotRef.current;
       if (!isReadySnapshotFor(latest, requestDate) || latest.sha !== baseRevision) return;
       if (dateRef.current === requestDate) {
-        setNewTask((value) => (value === submittedRaw ? "" : value));
-        setTaskPriority((value) => (value === submittedPriority ? "p2" : value));
+        clearTaskDraftAfterWrite(requestDate, submittedRaw, submittedPriority);
       }
       const content = String(result.result?.content ?? latest.content);
       const sha = String(result.result?.sha ?? latest.sha);
@@ -553,7 +640,9 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     const submittedRaw = subText;
     const text = submittedRaw.trim();
     if (!text) return;
-    const parentLocator = createTaskLocator(parentTask, currentSnapshot.tasks);
+    const parentLocator =
+      currentDraft.subtaskTarget ?? createTaskLocator(parentTask, currentSnapshot.tasks);
+    const submittedTarget = parentLocator;
     const baseRevision = currentSnapshot.sha;
     setActing(true);
     setErrorForDate(requestDate, null);
@@ -581,8 +670,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       const latest = snapshotRef.current;
       if (!isReadySnapshotFor(latest, requestDate) || latest.sha !== baseRevision) return;
       if (dateRef.current === requestDate) {
-        setAddSubFor(null);
-        setSubText((value) => (value === submittedRaw ? "" : value));
+        clearSubtaskDraftAfterWrite(requestDate, submittedRaw, submittedTarget);
       }
       const content = String(result.result?.content ?? latest.content);
       const sha = String(result.result?.sha ?? latest.sha);
@@ -663,8 +751,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       const latest = snapshotRef.current;
       if (!isReadySnapshotFor(latest, requestDate) || latest.sha !== baseRevision) return;
       setDeleteConfirmFor(null);
-      setAddSubFor(null);
-      setSubText("");
+      clearSubtaskDraftForDate(requestDate);
       if (typeof result.result?.content === "string") {
         const content = result.result.content;
         const sha = String(result.result.sha ?? latest.sha);
@@ -690,8 +777,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       void handleAddSub(parent);
     }
     if (e.key === "Escape") {
-      setAddSubFor(null);
-      setSubText("");
+      updateDraft(date, { subtaskTarget: null, subText: "" });
     }
   }
 
@@ -910,19 +996,23 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   }
 
   // ── Render ──────────────────────────────────────────
-  const pendingNotice = pendingOperation ? (
-    <div className="farm-alert-error flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs" role="alert">
-      <span>原日期 {pendingOperation.targetDate} 结果待确认，请先核对结果后再操作</span>
+  const pendingNotices = pendingOperations.map((record) => (
+    <div
+      key={record.operationId}
+      className="farm-alert-error flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs"
+      role="alert"
+    >
+      <span>原日期 {record.targetDate} 结果待确认，请先核对结果后再操作</span>
       <button
         type="button"
-        onClick={() => void handleVerifyPending()}
+        onClick={() => void handleVerifyPending(record)}
         disabled={acting}
         className="shrink-0 underline disabled:opacity-50"
       >
         核对结果
       </button>
     </div>
-  ) : null;
+  ));
 
   const errorNotice = error ? (
     <p className="farm-alert-error px-3 py-2 text-xs" role="alert">{error}</p>
@@ -965,7 +1055,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             <p className="mt-1 text-xs text-[var(--farm-muted)]">{date} · 暂时无法读取今日日程</p>
           </div>
           {focusRecoveryNotice}
-          {pendingNotice}
+          {pendingNotices}
           {errorNotice}
           <div className="flex flex-wrap items-center justify-center gap-3">
             <Button
@@ -1005,7 +1095,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             <p className="mt-1 text-xs text-[var(--farm-muted)]">{date} · 写下今天想完成的事</p>
           </div>
           {focusRecoveryNotice}
-          {pendingNotice}
+          {pendingNotices}
           {errorNotice}
           <Button
             onClick={handleCreate}
@@ -1024,7 +1114,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       <Card className="farm-panel">
         <CardContent className="space-y-3 p-8 text-center text-sm text-[var(--farm-muted)]">
           {focusRecoveryNotice}
-          {pendingNotice}
+          {pendingNotices}
           {errorNotice}
           <p>{date} · 正在翻开今天的日程...</p>
         </CardContent>
@@ -1037,6 +1127,9 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const totalCount = readySnapshot.tasks.length;
   const activeFocusTask = focusSession
     ? locateTask(readySnapshot.tasks, focusSession.timer.task)
+    : undefined;
+  const activeSubtaskTask = currentDraft.subtaskTarget
+    ? locateTask(readySnapshot.tasks, currentDraft.subtaskTarget)
     : undefined;
 
   return (
@@ -1075,7 +1168,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
       <CardContent className="space-y-3">
         {focusRecoveryNotice}
-        {pendingNotice}
+        {pendingNotices}
         {errorNotice}
 
         {/* Task list */}
@@ -1088,6 +1181,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
               const cleanText = task.displayText.replace(/🔄/g, "").trim();
               const childCount = getTaskSubtreeSize(readySnapshot.tasks, i) - 1;
               const isFocusActive = activeFocusTask?.id === task.id;
+              const isSubtaskTarget = activeSubtaskTask?.id === task.id;
 
               return (
                 <li key={task.id}>
@@ -1184,8 +1278,10 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            setAddSubFor(task.id);
-                            setSubText("");
+                            updateDraft(date, {
+                              subtaskTarget: createTaskLocator(task, readySnapshot.tasks),
+                              subText: "",
+                            });
                             setDeleteConfirmFor(null);
                             setTaskMenuFor(null);
                           }}
@@ -1225,8 +1321,6 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                         onClick={(e) => {
                           e.stopPropagation();
                           setDeleteConfirmFor((current) => current === task.id ? null : task.id);
-                          setAddSubFor(null);
-                          setSubText("");
                           setTaskMenuFor(null);
                         }}
                         disabled={busy}
@@ -1271,8 +1365,10 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                                 className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-[var(--farm-text)] hover:bg-[var(--farm-paper-raised)] disabled:opacity-30"
                                 disabled={busy}
                                 onClick={() => {
-                                  setAddSubFor(task.id);
-                                  setSubText("");
+                                  updateDraft(date, {
+                                    subtaskTarget: createTaskLocator(task, readySnapshot.tasks),
+                                    subText: "",
+                                  });
                                   setDeleteConfirmFor(null);
                                   setTaskMenuFor(null);
                                 }}
@@ -1287,8 +1383,6 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                               disabled={busy}
                               onClick={() => {
                                 setDeleteConfirmFor(task.id);
-                                setAddSubFor(null);
-                                setSubText("");
                                 setTaskMenuFor(null);
                               }}
                             >
@@ -1347,7 +1441,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
                     {/* Inline sub-task input — animated */}
                     <AnimatePresence>
-                      {addSubFor === task.id && (
+                      {isSubtaskTarget && (
                         <motion.div
                           initial={{ opacity: 0, height: 0 }}
                           animate={{ opacity: 1, height: "auto" }}
@@ -1363,12 +1457,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                             <Input
                               placeholder="子任务..."
                               value={subText}
-                              onChange={(e) => setSubText(e.target.value)}
+                              onChange={(e) => updateDraft(date, { subText: e.target.value })}
                               onKeyDown={(e) => handleSubKeyDown(e, task)}
                               onBlur={() => {
                                 if (!subText.trim()) {
-                                  setAddSubFor(null);
-                                  setSubText("");
+                                  updateDraft(date, { subtaskTarget: null, subText: "" });
                                 }
                               }}
                               disabled={busy}
@@ -1404,7 +1497,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             <Input
               placeholder="添加任务..."
               value={newTask}
-              onChange={(e) => setNewTask(e.target.value)}
+              onChange={(e) => updateDraft(date, { newTask: e.target.value })}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleAddTask(); } }}
               disabled={busy}
               className="farm-input h-11 text-base"
@@ -1421,7 +1514,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
           <PriorityPicker
             value={taskPriority}
-            onChange={setTaskPriority}
+            onChange={(value) => updateDraft(date, { taskPriority: value })}
             disabled={busy}
           />
         </div>

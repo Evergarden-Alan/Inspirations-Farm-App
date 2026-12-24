@@ -218,3 +218,263 @@ test("R1 切日成功不把旧草稿带到新日", async ({ page }) => {
   expect(addOperation?.targetDate).toBe(nextDay);
   expect(addOperation?.baseRevision).toBe(nextSha);
 });
+
+test("R1 草稿与子任务按日期隔离并在返回原日恢复", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+
+  const dSha = String(seededDaily.sha);
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: dSha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dPayload),
+    })
+  );
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, error: "503" }),
+    })
+  );
+
+  await page.getByPlaceholder("添加任务...").fill("draft-for-D");
+  await page.getByText(taskText, { exact: false }).first().hover();
+  await page
+    .getByRole("button", { name: `为「${taskText}」添加子任务` })
+    .click();
+  await page.getByPlaceholder("子任务...").fill("sub-for-D");
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText("读取失败", { exact: false }).first()).toBeVisible();
+  await expect(page.getByPlaceholder("添加任务...")).toHaveCount(0);
+  await expect(page.getByPlaceholder("子任务...")).toHaveCount(0);
+
+  await page.getByRole("button", { name: new RegExp(`返回.*${today}`) }).click();
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByPlaceholder("添加任务...")).toHaveValue("draft-for-D");
+  await expect(page.getByPlaceholder("子任务...")).toHaveValue("sub-for-D");
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: "committed",
+        operationId: body.operationId,
+        result: { path: dPayload.path, content: dPayload.content, sha: dSha },
+      }),
+    });
+  });
+  await page.getByTitle("确认").click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  expect(operationBodies[0].kind).toBe("addSubtask");
+  expect(operationBodies[0].targetDate).toBe(today);
+  const payload = operationBodies[0].payload as { parent: { taskId: string } };
+  const seededTask = dPayload.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(payload.parent.taskId).toBe(seededTask.taskId);
+});
+
+test("R1 新日草稿独立保存且返回后不被原日草稿覆盖", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const dayAfterNext = addDays(today, 2);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await page.getByPlaceholder("添加任务...").fill("draft-for-D");
+
+  const d1Sha = "a".repeat(40);
+  const d1Payload = readyPayload(nextDay, nextTask, d1Sha);
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(d1Payload),
+    })
+  );
+  await page.route(new RegExp(`/api/daily\\?date=${dayAfterNext}$`), (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, error: "503" }),
+    })
+  );
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByPlaceholder("添加任务...")).toHaveValue("");
+  await page.getByPlaceholder("添加任务...").fill("draft-for-D1");
+
+  await page.clock.runFor(24 * 60 * 60 * 1000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${dayAfterNext}` })
+    .click();
+  await expect(page.getByText("读取失败", { exact: false }).first()).toBeVisible();
+  await expect(page.getByPlaceholder("添加任务...")).toHaveCount(0);
+
+  await page.getByRole("button", { name: new RegExp(`返回.*${nextDay}`) }).click();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByPlaceholder("添加任务...")).toHaveValue("draft-for-D1");
+  await expect(page.getByText(taskText, { exact: false })).toHaveCount(0);
+});
+
+test("R1 待核对操作按日期归属且不覆盖当前新日快照", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+  const pendingDText = `pending-D-${suffix}`;
+  const pendingD1Text = `pending-D1-${suffix}`;
+  const opIdD = randomUUID();
+  const opIdD1 = randomUUID();
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+
+  const nextSha = "b".repeat(40);
+  const nextPayload = readyPayload(nextDay, nextTask, nextSha);
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(nextPayload),
+    })
+  );
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    const targetDate = body.targetDate;
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        state: "pending_verification",
+        operationId: targetDate === today ? opIdD : opIdD1,
+      }),
+    });
+  });
+
+  const statusRequests: string[] = [];
+  let statusAttempts = 0;
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    const url = route.request().url();
+    statusRequests.push(url);
+    if (url.endsWith(opIdD)) {
+      statusAttempts += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          state: statusAttempts === 1 ? "pending_verification" : "committed",
+          operationId: opIdD,
+          revision: statusAttempts === 1 ? null : "e".repeat(40),
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "pending_verification", operationId: opIdD1, revision: null }),
+    });
+  });
+
+  await page.getByPlaceholder("添加任务...").fill(pendingDText);
+  await page.getByRole("button", { name: "添加新任务" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "添加新任务" })).toBeDisabled();
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toBeVisible();
+  await page.getByPlaceholder("添加任务...").fill(pendingD1Text);
+  await page.getByRole("button", { name: "添加新任务" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${nextDay} 结果待确认` })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "添加新任务" })).toBeDisabled();
+
+  const dNotice = page
+    .getByRole("alert")
+    .filter({ hasText: `原日期 ${today} 结果待确认` });
+  await dNotice.getByRole("button", { name: "核对结果" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toBeVisible();
+  await dNotice.getByRole("button", { name: "核对结果" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${nextDay} 结果待确认` })
+  ).toBeVisible();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(taskText, { exact: false })).toHaveCount(0);
+  expect(statusRequests.length).toBe(2);
+  expect(new Set(statusRequests).size).toBe(1);
+  expect(statusRequests[0]).toContain(opIdD);
+  expect(statusRequests.some((url) => url.includes(`date=${today}`))).toBe(false);
+  expect(operationBodies.filter((body) => body.kind === "addTask").length).toBe(2);
+});

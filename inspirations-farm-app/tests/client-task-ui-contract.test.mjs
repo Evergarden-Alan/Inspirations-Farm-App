@@ -40,6 +40,19 @@ test("daily dashboard uses explicit DaySnapshot states and guards stale async wo
   assert.match(page, /initialDate=/);
 });
 
+test("daily dashboard scopes drafts and pending operations by date", () => {
+  const daily = read("../src/features/daily/daily-dashboard.tsx");
+  assert.match(daily, /draftsByDate/);
+  assert.match(daily, /subtaskTarget/);
+  assert.match(daily, /pendingOperations/);
+  assert.match(daily, /targetDate/);
+  assert.ok(!daily.includes("pendingOperationId"));
+  assert.match(daily, /setTaskMenuFor\(null\)/);
+  assert.match(daily, /setDeleteConfirmFor\(null\)/);
+  assert.match(daily, /setDeletingTaskId\(null\)/);
+  assert.match(daily, /原日期/);
+});
+
 test("logical day provider refreshes current date on mount before scheduling", () => {
   const provider = read("../src/components/app-shell/logical-day-provider.tsx");
   assert.match(provider, /setTimeout\(refresh, 0\)/);
