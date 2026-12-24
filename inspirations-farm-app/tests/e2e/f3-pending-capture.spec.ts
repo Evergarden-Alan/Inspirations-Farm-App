@@ -418,12 +418,13 @@ test("R3 灵感快速捕获待核对保留草稿且重复提交不换 ID", async
   });
 
   await page.goto("/jottings");
-  const fab = page.getByRole("button", { name: "添加灵感" });
+  const fab = page.getByRole("button", { name: "记一笔" });
   await expect(fab).toBeVisible({ timeout: 15_000 });
   await fab.click();
-  const drawer = page.getByRole("dialog");
+  const drawer = page.getByRole("dialog", { name: "记一笔" });
   await expect(drawer).toBeVisible();
-  const textarea = drawer.getByPlaceholder("此刻有什么灵感...");
+  await drawer.getByRole("button", { name: "灵感", exact: true }).click();
+  const textarea = drawer.getByRole("textbox", { name: "记录内容" });
   await textarea.fill(draft);
   await drawer.getByRole("button", { name: "种下灵感" }).click();
   await expect.poll(() => operationBodies.length).toBe(1);
@@ -881,4 +882,69 @@ test("R3 推送前读取日记失败不发起写操作且不产生未决记录",
   expect(operationBodies.length).toBe(0);
   await expect(page.getByRole("alert").filter({ hasText: "结果待确认" })).toHaveCount(0);
   await expect(card.getByTitle("推送到今日")).toBeEnabled();
+});
+
+test("N1 同文档离开再返回，保留原意图和锁", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const day = logicalDate(new Date());
+  await page.clock.install({ time: new Date(`${day}T10:00:00+08:00`) });
+  await login(page.request);
+  const ids: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dailyNotesPayload(day, [])),
+    })
+  );
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const { operationId } = route.request().postDataJSON() as { operationId: string };
+    ids.push(operationId);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId }),
+    });
+  });
+  await page.goto("/jottings");
+  await page.evaluate(() => {
+    document.documentElement.dataset.sameDoc = "yes";
+  });
+  const draft = page.getByPlaceholder(/记一笔杂记/);
+  await expect(draft).toBeEnabled();
+  await draft.fill("原文 A");
+  await draft.press("Enter");
+  await expect.poll(() => ids.length).toBe(1);
+  await expect(draft).toBeDisabled();
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  await nav.getByRole("link", { name: "今日" }).click();
+  await page.waitForURL("**/");
+  await nav.getByRole("link", { name: "杂记" }).click();
+  await page.waitForURL("**/jottings");
+  await expect(page.locator("html")).toHaveAttribute("data-same-doc", "yes");
+  await expect(page.locator(`[data-operation-id="${ids[0]}"]`)).toHaveCount(1);
+  await expect(draft).toHaveValue("原文 A");
+  await expect(draft).toBeDisabled();
+  await draft.evaluate((el) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  expect(ids).toHaveLength(1);
+});
+
+test("N2 预读 503 不是 missing，按钮和回车零写入", async ({ page }) => {
+  await login(page.request);
+  let writes = 0;
+  await page.route(/\/api\/operations$/, (route) => {
+    writes++;
+    return route.fulfill({ status: 400, json: { ok: false } });
+  });
+  await page.route(/\/api\/daily\?date=/, (route) => route.fulfill({ status: 503, json: { ok: false } }));
+  await page.goto("/jottings");
+  const draft = page.getByPlaceholder(/记一笔杂记/);
+  await expect(page.getByRole("alert").filter({ hasText: /读取失败/ })).toBeVisible();
+  await expect(draft).toBeEnabled();
+  await draft.fill("不要误写");
+  await draft.press("Enter");
+  await expect(page.getByRole("button", { name: "保存杂记", exact: true })).toBeDisabled();
+  await expect(page.locator("[data-operation-id]")).toHaveCount(0);
+  expect(writes).toBe(0);
 });

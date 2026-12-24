@@ -14,11 +14,19 @@ export async function loadTodayWorkspace(
 }
 
 export async function loadJottingsWorkspace(date: string = getRequestLogicalDate()) {
-  const todos = await getTodos(date);
-  return {
-    notes: {
-      notes: todos.notes ?? [],
-      dailyExists: todos.exists,
-    },
-  };
+  try {
+    const todos = await getTodos(date);
+    return {
+      notes: {
+        notes: todos.notes ?? [],
+        dailyExists: todos.exists,
+      },
+      snapshot: snapshotFromJournal(date, todos),
+    };
+  } catch {
+    return {
+      notes: { notes: [], dailyExists: false },
+      snapshot: errorDaySnapshot(date, "read-failed"),
+    };
+  }
 }

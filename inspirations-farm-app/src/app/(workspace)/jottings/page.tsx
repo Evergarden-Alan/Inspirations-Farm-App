@@ -7,7 +7,7 @@ export const revalidate = 0;
 
 export default async function JottingsPage() {
   await requirePageAuth("/jottings");
-  const { notes } = await loadJottingsWorkspace();
+  const { notes, snapshot } = await loadJottingsWorkspace();
 
-  return <JottingsCard initialNotes={notes} />;
+  return <JottingsCard initialNotes={notes} initialSnapshot={snapshot} />;
 }

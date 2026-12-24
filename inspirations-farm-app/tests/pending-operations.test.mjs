@@ -52,3 +52,40 @@ test("different intent keys reserve and become pending independently", () => {
   assert.equal(registry.list().length, 2);
   assert.equal(registry.acquire({ intentKey: "note:2026-12-25", kind: "addNote" })?.kind, "addNote");
 });
+
+test("reservation is visible immediately and outlives the initiating subscriber", () => {
+  const store = new PendingOperationRegistry();
+  let updates = 0;
+  const detach = store.subscribe(() => updates++);
+  const input = {
+    intentKey: "addNote:2026-12-24",
+    kind: "addNote",
+    targetDate: "2026-12-24",
+    draft: "A",
+  };
+  const intent = store.acquire(input);
+  assert.ok(intent);
+  assert.equal(store.getSnapshot()[0].phase, "sending");
+  assert.ok(updates > 0);
+  detach();
+  store.markPending(intent);
+  store.release(intent);
+  assert.equal(store.getSnapshot()[0].phase, "pending");
+  assert.equal(store.acquire(input), null);
+  store.clear(intent.operationId);
+  assert.equal(store.isReserved(input.intentKey), false);
+});
+
+test("pending snapshot is referentially stable and markPending cannot revive cleared intent", () => {
+  const store = new PendingOperationRegistry();
+  const input = { intentKey: "addNote:2026-12-24", kind: "addNote", targetDate: "2026-12-24" };
+  const intent = store.acquire(input);
+  store.markPending(intent);
+  const first = store.getSnapshot();
+  const second = store.getSnapshot();
+  assert.equal(first, second);
+  store.clear(intent.operationId);
+  store.markPending(intent);
+  assert.deepEqual(store.getSnapshot(), []);
+  assert.equal(store.list().length, 0);
+});

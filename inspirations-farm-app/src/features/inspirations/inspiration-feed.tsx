@@ -91,16 +91,24 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const archivedGateRef = useRef(createRequestGate());
   const {
     pendingOperations,
+    activeOperations,
     acquire,
     markPending,
     release,
     clear,
   } = usePendingOperations();
-  const pendingPlant = pendingOperations.some(
+  const pendingPlant = activeOperations.some(
     (operation) => operation.intentKey === "plant-inspiration"
   );
   const pendingForItem = (itemId: string) =>
-    pendingOperations.some((operation) => operation.targetId === itemId);
+    activeOperations.some((operation) => operation.targetId === itemId);
+  const feedPending = pendingOperations.filter(
+    (operation) =>
+      operation.kind !== "addNote" &&
+      operation.kind !== "attachImage" &&
+      !operation.intentKey.startsWith("capture-sheet:") &&
+      !operation.owner?.startsWith("capture-sheet:")
+  );
 
   // ── Fetch list ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -816,7 +824,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         </div>
       </section>
 
-      {pendingOperations.map((operation) => (
+      {feedPending.map((operation) => (
         <PendingOperationNotice
           key={operation.operationId}
           operation={operation}

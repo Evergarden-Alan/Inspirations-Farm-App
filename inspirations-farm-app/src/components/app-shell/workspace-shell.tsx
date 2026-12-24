@@ -1,11 +1,15 @@
 import { Sprout } from "lucide-react";
 
-import { CaptureFab } from "@/components/app-shell/capture-fab";
+import { DeskCaptureButton } from "@/components/app-shell/capture-fab";
 import { ThemeToggle } from "@/components/app-shell/theme-toggle";
 import { ToastContainer } from "@/components/app-shell/toast";
 import { getRequestLogicalDate } from "@/lib/request-date";
 import { AppNav } from "./app-nav";
 import { LogicalDayNotice, LogicalDayProvider } from "./logical-day-provider";
+import { PendingRouteNotice } from "./pending-route-notice";
+import { PendingProvider } from "./pending-provider";
+import { CaptureProvider } from "@/features/capture/use-text-capture";
+import { CaptureSheet } from "@/features/capture/capture-sheet";
 import { WorkspaceDateChip } from "./workspace-date-chip";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
@@ -13,6 +17,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   return (
     <LogicalDayProvider initialDate={today}>
+    <PendingProvider>
+    <CaptureProvider>
     <div className="farm-app min-h-screen font-sans antialiased">
       <header className="farm-header sticky top-0 z-20">
         <div className="mx-auto flex min-h-[68px] max-w-[1280px] items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
@@ -30,11 +36,12 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <WorkspaceDateChip />
+            <DeskCaptureButton />
             <ThemeToggle />
             <form action="/api/auth/logout" method="post">
               <button
                 type="submit"
-                className="rounded-xl border border-[var(--farm-line)] px-3 py-2 text-xs font-medium text-[var(--farm-muted)] hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)]"
+                className="min-h-11 min-w-11 rounded-xl border border-[var(--farm-line)] px-3 text-xs font-medium text-[var(--farm-muted)] hover:bg-[var(--farm-paper-deep)] hover:text-[var(--farm-ink)]"
               >
                 退出
               </button>
@@ -47,13 +54,16 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
       <main className="mx-auto w-full max-w-3xl px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 lg:max-w-[960px] lg:pb-20 lg:pt-7 lg:px-8">
         <LogicalDayNotice />
+        <PendingRouteNotice />
         {children}
       </main>
 
-      <CaptureFab />
+      <CaptureSheet />
       <ToastContainer />
       <AppNav variant="mobile" />
     </div>
+    </CaptureProvider>
+    </PendingProvider>
     </LogicalDayProvider>
   );
 }

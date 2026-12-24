@@ -1,23 +1,28 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { usePendingRegistry } from "@/components/app-shell/pending-provider";
 import {
-  PendingOperationRegistry,
   type OperationIntent,
   type OperationIntentInput,
+  type OperationSnapshot,
 } from "./pending-operation-registry";
 
-export type { OperationIntent, OperationIntentInput };
+export type { OperationIntent, OperationIntentInput, OperationSnapshot };
+
+const EMPTY_SNAPSHOT: OperationSnapshot[] = [];
 
 export function usePendingOperations() {
-  const [registry] = useState(() => new PendingOperationRegistry());
-  const [pendingOperations, setPendingOperations] = useState<OperationIntent[]>(() =>
-    registry.list()
+  const registry = usePendingRegistry();
+  const snapshot = useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => registry.getSnapshot(),
+    () => EMPTY_SNAPSHOT
   );
-
-  const sync = useCallback(() => {
-    setPendingOperations([...registry.list()]);
-  }, [registry]);
+  const pendingOperations = useMemo(
+    () => snapshot.filter((record) => record.phase === "pending"),
+    [snapshot]
+  );
 
   const acquire = useCallback(
     (input: OperationIntentInput) => registry.acquire(input),
@@ -25,11 +30,8 @@ export function usePendingOperations() {
   );
 
   const markPending = useCallback(
-    (intent: OperationIntent) => {
-      registry.markPending(intent);
-      sync();
-    },
-    [registry, sync]
+    (intent: OperationIntent) => registry.markPending(intent),
+    [registry]
   );
 
   const release = useCallback(
@@ -38,11 +40,8 @@ export function usePendingOperations() {
   );
 
   const clear = useCallback(
-    (operationId: string) => {
-      registry.clear(operationId);
-      sync();
-    },
-    [registry, sync]
+    (operationId: string) => registry.clear(operationId),
+    [registry]
   );
 
   const isReserved = useCallback(
@@ -50,5 +49,13 @@ export function usePendingOperations() {
     [registry]
   );
 
-  return { pendingOperations, acquire, markPending, release, clear, isReserved };
+  return {
+    pendingOperations,
+    activeOperations: snapshot,
+    acquire,
+    markPending,
+    release,
+    clear,
+    isReserved,
+  };
 }

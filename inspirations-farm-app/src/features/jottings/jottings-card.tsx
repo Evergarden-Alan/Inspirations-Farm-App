@@ -15,12 +15,20 @@ import { compressImage } from "@/lib/image-compress";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { PendingOperationNotice } from "@/components/pending-operation-notice";
 import { usePendingOperations, type OperationIntent } from "@/lib/use-pending-operations";
+import {
+  errorDaySnapshot,
+  loadingDaySnapshot,
+  responseToDaySnapshot,
+  type DaySnapshot,
+} from "@/lib/day-snapshot";
+import { captureTarget } from "@/lib/capture-target";
 
 interface JottingsCardProps {
   initialNotes?: {
     notes: DailyNote[];
     dailyExists: boolean;
   };
+  initialSnapshot?: DaySnapshot;
 }
 
 /** The note an upload should attach to: first-line text + occurrence index
@@ -46,13 +54,16 @@ async function fileToBase64(file: Blob): Promise<string> {
   return btoa(binary);
 }
 
-export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
+export function JottingsCard({ initialNotes, initialSnapshot }: JottingsCardProps = {}) {
   const { viewDate: date } = useLogicalDay();
   const [sourceId] = useState(createSourceId);
   const gateRef = useRef(createRequestGate());
   const dateRef = useRef(date);
   const [notes, setNotes] = useState<DailyNote[]>(() => initialNotes?.notes ?? []);
-  const [dailySha, setDailySha] = useState<string | null>(null);
+  const [daySnapshot, setDaySnapshot] = useState<DaySnapshot>(() =>
+    initialSnapshot ?? loadingDaySnapshot(date)
+  );
+  const snapshotRef = useRef(daySnapshot);
   const [loading, setLoading] = useState(!initialNotes);
   const [noteText, setNoteText] = useState("");
   const [acting, setActing] = useState(false);
@@ -61,6 +72,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const {
     pendingOperations,
+    activeOperations,
     acquire,
     markPending,
     release,
@@ -70,10 +82,15 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
   const noteTextRef = useRef("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingAnchorRef = useRef<{ time: string; text: string; occurrence: number } | null>(null);
+  const pendingTargetRef = useRef<{ targetDate: string; baseRevision: string } | null>(null);
 
   useEffect(() => {
     dateRef.current = date;
   }, [date]);
+
+  useEffect(() => {
+    snapshotRef.current = daySnapshot;
+  }, [daySnapshot]);
 
   function updateNoteText(value: string) {
     noteTextRef.current = value;
@@ -94,17 +111,34 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     const token = gateRef.current.begin();
     try {
       const res = await apiFetch(`/api/daily?date=${encodeURIComponent(targetDate)}`);
-      const data = await res.json();
-      if (!gateRef.current.isLatest(token) || dateRef.current !== targetDate) return false;
-      if (data.ok) {
-        setNotes(data.notes ?? []);
-        setDailySha(data.exists ? data.sha ?? null : null);
-        return true;
+      let payload: unknown = null;
+      try {
+        payload = await res.json();
+      } catch {
+        payload = null;
       }
-      return false;
+      if (!gateRef.current.isLatest(token) || dateRef.current !== targetDate) return false;
+      const next = res.ok
+        ? responseToDaySnapshot(targetDate, payload)
+        : errorDaySnapshot(targetDate, `read-failed-${res.status}`);
+      snapshotRef.current = next;
+      setDaySnapshot(next);
+      if (next.status === "error") {
+        setError("读取失败，请重试");
+        return false;
+      }
+      const data = payload as { notes?: DailyNote[]; exists?: boolean; sha?: string };
+      setNotes(next.status === "missing" ? [] : data.notes ?? []);
+      setError(null);
+      return true;
     } catch (err) {
-      if (gateRef.current.isLatest(token) && dateRef.current === targetDate && !(err instanceof AuthError)) {
-        setError("Network error");
+      if (gateRef.current.isLatest(token) && dateRef.current === targetDate) {
+        if (!(err instanceof AuthError)) {
+          const next = errorDaySnapshot(targetDate, "read-failed");
+          snapshotRef.current = next;
+          setDaySnapshot(next);
+          setError("读取失败，请重试");
+        }
       }
       return false;
     } finally {
@@ -116,7 +150,9 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     gateRef.current.cancel();
     const resetTimer = setTimeout(() => {
       setNotes([]);
-      setDailySha(null);
+      snapshotRef.current = loadingDaySnapshot(date);
+      setDaySnapshot(loadingDaySnapshot(date));
+      setError(null);
       setLoading(true);
       updateNoteText(loadDateDraft("jottings-note", date));
     }, 0);
@@ -132,8 +168,17 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         typeof detail.sha === "string" &&
         typeof detail.path === "string"
       ) {
+        const next = responseToDaySnapshot(date, {
+          ok: true,
+          exists: true,
+          path: detail.path,
+          sha: detail.sha,
+          content: detail.content,
+        });
+        snapshotRef.current = next;
+        setDaySnapshot(next);
         setNotes(parseDailyNotes(detail.content));
-        setDailySha(detail.sha || null);
+          setError(null);
         return;
       }
       if (detail?.date === date) void fetchNotes();
@@ -177,6 +222,11 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     if (!text || acting || verifyingId) return;
     const requestDate = date;
     const submittedRaw = noteText;
+    const target = captureTarget(snapshotRef.current, requestDate, "addNote");
+    if (!target) {
+      setError("尚未确认今日日程，暂时无法保存，请先重试读取");
+      return;
+    }
     const operation = acquire({
       intentKey: `addNote:${requestDate}`,
       kind: "addNote",
@@ -191,7 +241,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       const result = await apiOperation(
         "addNote",
         { content: text },
-        { operationId: operation.operationId, targetDate: requestDate, baseRevision: dailySha },
+        { operationId: operation.operationId, targetDate: requestDate, baseRevision: target.baseRevision },
       );
       if (result.state === "pending_verification") {
         markPending(operation);
@@ -205,7 +255,15 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         const path = String(result.result?.path ?? "");
         if (result.state !== "duplicate" && typeof contentValue === "string" && contentValue) {
           if (dateRef.current === requestDate) {
-            setDailySha(sha || null);
+            const next = responseToDaySnapshot(requestDate, {
+              ok: true,
+              exists: true,
+              path,
+              sha,
+              content: contentValue,
+            });
+            snapshotRef.current = next;
+            setDaySnapshot(next);
             setNotes(parseDailyNotes(contentValue));
             window.dispatchEvent(
               new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
@@ -232,9 +290,13 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
 
   // ── Attach image to a note ─────────────────────────
   const handleAttach = useCallback(
-    async (anchor: { time: string; text: string; occurrence: number }, file: File) => {
+    async (
+      anchor: { time: string; text: string; occurrence: number },
+      file: File,
+      target: { targetDate: string; baseRevision: string }
+    ) => {
       const key = `${anchor.time}|${anchor.text}|${anchor.occurrence}`;
-      const requestDate = date;
+      const requestDate = target.targetDate;
       const operation = acquire({
         intentKey: `attach:${requestDate}:${key}`,
         kind: "attachImage",
@@ -248,6 +310,17 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       try {
         const uploadFile = await compressImage(file);
         const imageBase64 = await fileToBase64(uploadFile);
+        const latestSnapshot = snapshotRef.current;
+        if (
+          dateRef.current !== requestDate ||
+          latestSnapshot.date !== requestDate ||
+          latestSnapshot.status !== "ready" ||
+          latestSnapshot.sha !== target.baseRevision
+        ) {
+          release(operation);
+          setError("原日期或日程版本已变化，请重新选择图片");
+          return;
+        }
         sent = true;
         const result = await apiOperation(
           "attachImage",
@@ -257,7 +330,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
             occurrence: anchor.occurrence,
             imageBase64,
           },
-          { operationId: operation.operationId, targetDate: requestDate, baseRevision: dailySha },
+          { operationId: operation.operationId, targetDate: requestDate, baseRevision: target.baseRevision },
         );
         if (result.state === "pending_verification") {
           markPending(operation);
@@ -270,8 +343,16 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           const path = String(result.result?.path ?? "");
           if (result.state !== "duplicate" && typeof contentValue === "string" && contentValue) {
             if (dateRef.current === requestDate) {
-              setDailySha(sha || null);
-              setNotes(parseDailyNotes(contentValue));
+              const next = responseToDaySnapshot(requestDate, {
+                ok: true,
+                exists: true,
+                path,
+                sha,
+                content: contentValue,
+              });
+              snapshotRef.current = next;
+              setDaySnapshot(next);
+                setNotes(parseDailyNotes(contentValue));
               window.dispatchEvent(
                 new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
                   detail: { sourceId, date: requestDate, path, sha, content: contentValue },
@@ -299,7 +380,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
         setUploadingKey(null);
       }
     },
-    [acquire, dailySha, date, fetchNotes, markPending, release, sourceId]
+    [acquire, fetchNotes, markPending, release, sourceId]
   );
 
   function handleInduct(index: number) {
@@ -316,26 +397,40 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
     if (uploadingKey) return;
     const anchor = noteAnchor(notes, index);
     const key = `${anchor.time}|${anchor.text}|${anchor.occurrence}`;
-    if (pendingOperations.some((operation) => operation.intentKey === `attach:${date}:${key}`)) {
+    if (activeOperations.some((operation) => operation.intentKey === `attach:${date}:${key}`)) {
+      return;
+    }
+    const target = captureTarget(snapshotRef.current, date, "attachImage");
+    if (!target || target.baseRevision === null) {
+      setError("读取失败，暂时无法附加图片");
       return;
     }
     pendingAnchorRef.current = anchor;
+    pendingTargetRef.current = { targetDate: target.targetDate, baseRevision: target.baseRevision };
     fileInputRef.current?.click();
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     const anchor = pendingAnchorRef.current;
+    const target = pendingTargetRef.current;
     e.target.value = ""; // allow re-picking the same file
-    if (file && anchor) void handleAttach(anchor, file);
+    if (file && anchor && target) void handleAttach(anchor, file, target);
     pendingAnchorRef.current = null;
+    pendingTargetRef.current = null;
   }
 
   // ── Render ──────────────────────────────────────────
-  const pendingAddForDate = pendingOperations.some(
+  const pendingAddForDate = activeOperations.some(
     (operation) => operation.intentKey === `addNote:${date}`
   );
+  const noteTarget = captureTarget(daySnapshot, date, "addNote");
   const submittingDisabled = acting || verifyingId !== null || pendingAddForDate;
+  const jottingsPending = pendingOperations.filter(
+    (operation) =>
+      (operation.kind === "addNote" || operation.kind === "attachImage") &&
+      !operation.owner?.startsWith("capture-sheet:")
+  );
 
   return (
     <Card className="farm-panel">
@@ -354,7 +449,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
       </CardHeader>
 
       <CardContent className="space-y-3">
-        {pendingOperations.map((operation) => (
+        {jottingsPending.map((operation) => (
           <PendingOperationNotice
             key={operation.operationId}
             operation={operation}
@@ -363,7 +458,19 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           />
         ))}
         {error && (
-          <p className="farm-alert-error px-3 py-2 text-xs" role="alert">{error}</p>
+          <div className="farm-alert-error flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs" role="alert">
+            <span>{error}</span>
+            {!noteTarget && (
+              <button
+                type="button"
+                onClick={() => void fetchNotes(date)}
+                disabled={loading}
+                className="shrink-0 underline disabled:opacity-50"
+              >
+                重新读取
+              </button>
+            )}
+          </div>
         )}
 
         {/* Notes timeline */}
@@ -381,7 +488,7 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
                 const anchor = noteAnchor(notes, i);
                 const key = `${anchor.time}|${anchor.text}|${anchor.occurrence}`;
                 const uploading = uploadingKey === key;
-                const pendingAttach = pendingOperations.some(
+                const pendingAttach = activeOperations.some(
                   (operation) => operation.intentKey === `attach:${date}:${key}`
                 );
                 return (
@@ -473,8 +580,9 @@ export function JottingsCard({ initialNotes }: JottingsCardProps = {}) {
           <Button
             size="icon"
             variant="ghost"
+            aria-label="保存杂记"
             onClick={() => void handleAddNote()}
-            disabled={submittingDisabled || !noteText.trim()}
+            disabled={submittingDisabled || !noteTarget || !noteText.trim()}
             className="h-8 w-8 flex-shrink-0 text-[var(--farm-muted)] hover:bg-[var(--farm-green-soft)] hover:text-[var(--farm-green)]"
           >
             <Check className="w-4 h-4" />
