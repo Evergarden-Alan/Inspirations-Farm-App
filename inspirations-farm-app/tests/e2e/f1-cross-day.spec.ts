@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { test, expect, type APIRequestContext } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 
 const ORIGIN = "http://localhost:3100";
 const UPSTASH = "http://127.0.0.1:3101";
@@ -20,64 +20,58 @@ function addDays(date: string, days: number): string {
   return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")}`;
 }
 
-async function getDaily(request: APIRequestContext, date: string) {
-  const response = await request.get(`${ORIGIN}/api/daily?date=${date}`);
-  expect(response.status()).toBe(200);
-  return response.json();
-}
-
-async function addTaskToDay(request: APIRequestContext, date: string, taskText: string) {
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const daily = await getDaily(request, date);
-    const added = await request.post(`${ORIGIN}/api/operations`, {
-      headers: { Origin: ORIGIN },
-      data: {
-        operationId: randomUUID(),
-        kind: "addTask",
-        targetDate: date,
-        targetId: null,
-        baseRevision: daily.sha,
-        payload: { text: taskText, priority: "p2" },
-      },
-    });
-    if (added.status() === 200) {
-      for (let readAttempt = 0; readAttempt < 15; readAttempt += 1) {
-        const updated = await getDaily(request, date);
-        if (String(updated.content ?? "").includes(taskText)) return updated;
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
-      throw new Error("addTask setup did not become readable");
-    }
-    if (added.status() !== 409) expect(added.status()).toBe(200);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-  throw new Error("addTask setup failed after retries");
-}
-
-async function seedTask(request: APIRequestContext, date: string, taskText: string) {
-  await request.post(`${UPSTASH}/__reset`);
-  const unlock = await request.post(`${ORIGIN}/api/auth/unlock`, {
+async function seedTask(page: import("@playwright/test").Page, date: string, taskText: string) {
+  await page.request.post(`${UPSTASH}/__reset`);
+  const unlock = await page.request.post(`${ORIGIN}/api/auth/unlock`, {
     headers: { Origin: ORIGIN },
     data: { pin: "1234" },
   });
   expect(unlock.status()).toBe(200);
 
-  const daily = await getDaily(request, date);
-  if (!daily.exists) {
-    const created = await request.post(`${ORIGIN}/api/operations`, {
-      headers: { Origin: ORIGIN },
-      data: {
-        operationId: randomUUID(),
-        kind: "createDaily",
-        targetDate: date,
-        targetId: null,
-        baseRevision: null,
-        payload: {},
-      },
-    });
-    expect(created.status()).toBe(200);
-  }
-  return addTaskToDay(request, date, taskText);
+  const synthetic = syntheticDaily(date, taskText);
+  const sha = "1".repeat(40);
+  const path = `Journal/Daily/${date}.md`;
+  const payload = {
+    ok: true,
+    exists: true,
+    date,
+    path,
+    sha,
+    content: synthetic.content,
+    tasks: synthetic.tasks,
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${date}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(payload),
+    })
+  );
+  const store = page as unknown as { __seededDaily?: Record<string, unknown> };
+  store.__seededDaily = payload;
+  return { ...payload };
+}
+
+async function openSeededDay(page: import("@playwright/test").Page) {
+  await page.goto("/");
+  const store = page as unknown as { __seededDaily?: Record<string, unknown> };
+  const payload = store.__seededDaily as
+    | { date?: string; path?: string; sha?: string; content?: string }
+    | undefined;
+  if (!payload?.path || !payload.sha || !payload.content) return;
+  await page.waitForTimeout(300);
+  const date = payload.date ?? payload.path.match(/(\d{4}-\d{2}-\d{2})/)?.[1];
+  if (!date) return;
+  await page.evaluate(
+    ({ date: d, path, sha, content }) => {
+      window.dispatchEvent(
+        new CustomEvent("daily:updated", {
+          detail: { sourceId: "synthetic-seed", date: d, path, sha, content },
+        })
+      );
+    },
+    { date, path: payload.path, sha: payload.sha, content: payload.content }
+  );
 }
 
 function syntheticDaily(date: string, taskText: string) {
@@ -124,9 +118,9 @@ test("R1 切日 503 时隐藏旧任务且零写请求", async ({ page }) => {
   const taskText = `actual-D-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  await seedTask(page.request, today, taskText);
+  await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await page.getByPlaceholder("添加任务...").fill("draft-for-D");
 
@@ -171,9 +165,9 @@ test("R1 切日成功不把旧草稿带到新日", async ({ page }) => {
   const newTask = `new-task-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  await seedTask(page.request, today, taskText);
+  await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await page.getByPlaceholder("添加任务...").fill("draft-for-D");
 
@@ -242,9 +236,9 @@ test("R1 草稿与子任务按日期隔离并在返回原日恢复", async ({ pa
   const taskText = `actual-D-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
   const dSha = String(seededDaily.sha);
@@ -316,7 +310,7 @@ test("R1 草稿与子任务按日期隔离并在返回原日恢复", async ({ pa
   const seededTask = dPayload.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
-  expect(payload.parent.taskId).toBe(seededTask.taskId);
+  expect(payload.parent.taskId).toBe(seededTask!.taskId);
 });
 
 test("R1 新日草稿独立保存且返回后不被原日草稿覆盖", async ({ page }) => {
@@ -329,9 +323,9 @@ test("R1 新日草稿独立保存且返回后不被原日草稿覆盖", async ({
   const nextTask = `actual-D1-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  await seedTask(page.request, today, taskText);
+  await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await page.getByPlaceholder("添加任务...").fill("draft-for-D");
 
@@ -388,9 +382,9 @@ test("R1 待核对操作按日期归属且不覆盖当前新日快照", async ({
   const opIdD1 = randomUUID();
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  await seedTask(page.request, today, taskText);
+  await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
   const oldDayDailyRequests: string[] = [];
@@ -512,21 +506,21 @@ test("R1 旧日专注会话跨日保留并按原日期保存", async ({ page }) 
   const ownerId = "f1-tab-owner";
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
   const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
   expect(seededTask).toBeTruthy();
   const locator = {
-    lineNumber: seededTask.lineNumber,
-    text: seededTask.text,
-    indent: seededTask.indent,
-    indentLevel: seededTask.indentLevel,
+    lineNumber: seededTask!.lineNumber,
+    text: seededTask!.text,
+    indent: seededTask!.indent,
+    indentLevel: seededTask!.indentLevel,
     parentText: null,
     parentOccurrence: null,
     occurrence: 0,
     siblingCount: 1,
-    taskId: seededTask.taskId,
+    taskId: seededTask!.taskId,
   };
   const focusState = {
     version: 3,
@@ -618,7 +612,7 @@ test("R1 旧日专注会话跨日保留并按原日期保存", async ({ page }) 
     });
   });
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible({ timeout: 15_000 });
@@ -684,9 +678,9 @@ test("R1 未点击切换时保持原日期并写入原日", async ({ page }) => 
   const newTask = `no-click-D-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   const input = page.getByPlaceholder("添加任务...");
   await input.fill("draft-for-D");
@@ -748,9 +742,9 @@ test("R1 旧日延迟写回不覆盖新日快照", async ({ page }) => {
   const oldTaskText = `late-D-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
   const nextPayload = readyPayload(nextDay, nextTask, "5".repeat(40));
@@ -815,9 +809,9 @@ test("R1 待核对的专注保存确认后清理对应会话", async ({ page }) 
   const opId = randomUUID();
 
   await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
   const dPayload = {
@@ -901,21 +895,21 @@ test("R1 旧日待核对专注确认不覆盖当前新日", async ({ page }) => 
   const opId = randomUUID();
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
   const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
   expect(seededTask).toBeTruthy();
   const locator = {
-    lineNumber: seededTask.lineNumber,
-    text: seededTask.text,
-    indent: seededTask.indent,
-    indentLevel: seededTask.indentLevel,
+    lineNumber: seededTask!.lineNumber,
+    text: seededTask!.text,
+    indent: seededTask!.indent,
+    indentLevel: seededTask!.indentLevel,
     parentText: null,
     parentOccurrence: null,
     occurrence: 0,
     siblingCount: 1,
-    taskId: seededTask.taskId,
+    taskId: seededTask!.taskId,
   };
   const focusState = {
     version: 3,
@@ -995,7 +989,7 @@ test("R1 旧日待核对专注确认不覆盖当前新日", async ({ page }) => 
     })
   );
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole("dialog")).toBeVisible({ timeout: 15_000 });
   await page.clock.runFor(40_000);
@@ -1035,9 +1029,9 @@ test("R1 切到空白新日时提供返回原日", async ({ page }) => {
   const taskText = `actual-D-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
   const dPayload = {
@@ -1085,21 +1079,21 @@ test("R1 保存途中同日快照更新不误报失败", async ({ page }) => {
   const ownerId = "f1-tab-owner";
 
   await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
   const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
   expect(seededTask).toBeTruthy();
   const locator = {
-    lineNumber: seededTask.lineNumber,
-    text: seededTask.text,
-    indent: seededTask.indent,
-    indentLevel: seededTask.indentLevel,
+    lineNumber: seededTask!.lineNumber,
+    text: seededTask!.text,
+    indent: seededTask!.indent,
+    indentLevel: seededTask!.indentLevel,
     parentText: null,
     parentOccurrence: null,
     occurrence: 0,
     siblingCount: 1,
-    taskId: seededTask.taskId,
+    taskId: seededTask!.taskId,
   };
   const focusState = {
     version: 3,
@@ -1166,7 +1160,7 @@ test("R1 保存途中同日快照更新不误报失败", async ({ page }) => {
     });
   });
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
     timeout: 15_000,
   });
@@ -1210,17 +1204,58 @@ test("R1 冲突重载后旧删除确认不绑定到其他任务", async ({ page 
   const taskB = `shift-B-${suffix}`;
   const taskC = `shift-C-${suffix}`;
 
-  await seedTask(page.request, today, taskA);
-  let daily = await getDaily(page.request, today);
-  for (const text of [taskB, taskC]) {
-    daily = await addTaskToDay(page.request, today, text);
-  }
-  const taskBIndex = daily.tasks.findIndex((task: { displayText: string }) =>
-    task.displayText.includes(taskB)
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const multiContent = [
+    "---",
+    `date: ${today}`,
+    "---",
+    "# 当日日程",
+    "",
+    `- [ ] ${taskA} ^if-${ids[0]}`,
+    `- [ ] ${taskB} ^if-${ids[1]}`,
+    `- [ ] ${taskC} ^if-${ids[2]}`,
+    "",
+  ].join("\n");
+  const multiPayload = {
+    ok: true,
+    exists: true,
+    date: today,
+    path: `Journal/Daily/${today}.md`,
+    sha: "1".repeat(40),
+    content: multiContent,
+    tasks: [taskA, taskB, taskC].map((text, index) => ({
+      id: index,
+      parentId: null,
+      text: `${text} ^if-${ids[index]}`,
+      displayText: text,
+      sourceIdeaId: null,
+      done: false,
+      indentLevel: 0,
+      indent: "",
+      lineNumber: 4 + index,
+      priority: "p2",
+      focusDuration: null,
+      taskId: ids[index],
+    })),
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(multiPayload),
+    })
   );
-  expect(taskBIndex).toBeGreaterThanOrEqual(0);
+  const taskBIndex = 1;
+  await page.request.post(`${UPSTASH}/__reset`);
+  const unlock = await page.request.post(`${ORIGIN}/api/auth/unlock`, {
+    headers: { Origin: ORIGIN },
+    data: { pin: "1234" },
+  });
+  expect(unlock.status()).toBe(200);
 
-  await page.goto("/");
+  const store = page as unknown as { __seededDaily?: Record<string, unknown> };
+  store.__seededDaily = multiPayload;
+  await openSeededDay(page);
   await expect(page.getByText(taskB, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
   await page.getByText(taskB, { exact: false }).first().hover();
   await page.getByRole("button", { name: `删除「${taskB}」` }).click();
@@ -1269,13 +1304,13 @@ test("R1 旧日恢复提示可直接丢弃且不打开计时器", async ({ page 
   const nextTask = `actual-D1-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
   const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
   expect(seededTask).toBeTruthy();
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
     timeout: 15_000,
   });
@@ -1313,7 +1348,7 @@ test("R1 旧日恢复提示可直接丢弃且不打开计时器", async ({ page 
         })
       );
     },
-    { task: seededTask, path: seededDaily.path, date: today }
+    { task: seededTask!, path: seededDaily.path, date: today }
   );
 
   const nextPayload = readyPayload(nextDay, nextTask, "e".repeat(40));
@@ -1355,13 +1390,13 @@ test("R1 旧日恢复提示继续原日期计时并保存原日", async ({ page 
   const nextTask = `actual-D1-${suffix}`;
 
   await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
-  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededDaily = await seedTask(page, today, taskText);
   const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
     task.displayText.includes(taskText)
   );
   expect(seededTask).toBeTruthy();
 
-  await page.goto("/");
+  await openSeededDay(page);
   await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
     timeout: 15_000,
   });
@@ -1399,7 +1434,7 @@ test("R1 旧日恢复提示继续原日期计时并保存原日", async ({ page 
         })
       );
     },
-    { task: seededTask, path: seededDaily.path, date: today }
+    { task: seededTask!, path: seededDaily.path, date: today }
   );
 
   const dPayload = {

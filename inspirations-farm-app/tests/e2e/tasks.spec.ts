@@ -55,12 +55,17 @@ test("task add and target-value done persist persistent IDs", async ({ page }) =
   expect(dailyContent).toMatch(/\^if-[0-9a-f-]{36}/);
 
   await page.getByRole("button", { name: `标记「${taskText}」为已完成` }).click();
+  const completedSummary = page.locator("details summary").filter({ hasText: "已完成" });
+  await expect(completedSummary).toBeVisible({ timeout: 15_000 });
+  await completedSummary.click();
   await expect(page.getByRole("button", { name: `标记「${taskText}」为未完成` })).toBeVisible({ timeout: 15_000 });
   await expect.poll(async () => {
     const res = await page.request.get(`${ORIGIN}/api/daily?date=${today}`);
     const data = await res.json();
     return String(data.content ?? "");
   }, { timeout: 15_000 }).toMatch(new RegExp(`- \\[x\\] ${taskText}.*\\^if-`));
+  await page.getByRole("button", { name: `标记「${taskText}」为未完成` }).click();
+  await expect(page.getByRole("button", { name: `标记「${taskText}」为已完成` })).toBeVisible({ timeout: 15_000 });
 
   // Add a subtask through the UI and verify both persistent IDs persist.
   await page.getByText(taskText, { exact: false }).first().hover();

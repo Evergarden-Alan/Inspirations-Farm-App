@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export type NextActionState =
-  | { kind: "focus"; title: string; reason: string }
+  | { kind: "focus"; title: string; reason: string; actionLabel?: string }
   | { kind: "candidate"; title: string; reason: string; canSwap: boolean }
   | { kind: "empty"; title: string; reason: string }
   | { kind: "error"; title: string; reason: string; canRetry: boolean; previousDate?: string | null }
@@ -100,7 +100,7 @@ export function NextActionCard({
               disabled={disabled}
             >
               <Clock3 className="size-4" aria-hidden="true" />
-              回到专注
+              {state.actionLabel ?? "回到专注"}
             </Button>
           )}
           {state.kind === "candidate" && (

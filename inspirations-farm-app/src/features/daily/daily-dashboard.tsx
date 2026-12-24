@@ -561,14 +561,29 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   }
 
   // ── Toggle with target-value server operation ───────
-  async function handleToggle(index: number) {
+  async function handleToggle(
+    index: number,
+    row?: { sha: string; locator: DailyTaskLocator }
+  ) {
     const requestDate = date;
     const requestEpoch = snapshotEpochRef.current;
     const currentSnapshot = snapshotRef.current;
     if (acting || isPendingForDate(requestDate)) return;
     if (!isReadySnapshotFor(currentSnapshot, requestDate)) return;
 
-    const originalTask = currentSnapshot.tasks[index];
+    let originalTask: DailyTask | undefined = currentSnapshot.tasks[index];
+    if (row) {
+      if (currentSnapshot.sha !== row.sha) {
+        void loadDay(requestDate);
+        return;
+      }
+      const located = locateTask(currentSnapshot.tasks, row.locator);
+      if (!located || !originalTask || located.id !== originalTask.id) {
+        void loadDay(requestDate);
+        return;
+      }
+      originalTask = located;
+    }
     if (!originalTask) return;
     const runningTask = focusSession?.timer.date === requestDate
       ? locateTask(currentSnapshot.tasks, focusSession.timer.task)
@@ -736,12 +751,28 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   }
 
   // ── Delete task subtree ─────────────────────────────
-  async function handleDeleteTask(task: DailyTask) {
+  async function handleDeleteTask(
+    task: DailyTask,
+    row?: { sha: string; locator: DailyTaskLocator }
+  ) {
     const requestDate = date;
     const requestEpoch = snapshotEpochRef.current;
     const currentSnapshot = snapshotRef.current;
     if (acting || isPendingForDate(requestDate)) return;
     if (!isReadySnapshotFor(currentSnapshot, requestDate)) return;
+
+    if (row) {
+      if (currentSnapshot.sha !== row.sha) {
+        void loadDay(requestDate);
+        return;
+      }
+      const located = locateTask(currentSnapshot.tasks, row.locator);
+      if (!located || located.id !== task.id) {
+        void loadDay(requestDate);
+        return;
+      }
+      task = located;
+    }
 
     const tasks = currentSnapshot.tasks;
     const taskIndex = tasks.findIndex((candidate) => candidate.id === task.id);
@@ -824,7 +855,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   }
 
   function handleSubKeyDown(e: React.KeyboardEvent, parent: DailyTask) {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleAddSub(parent);
     }
@@ -834,9 +865,24 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   }
 
   // ── Focus session ────────────────────────────────────
-  function handleOpenFocusTimer(task: DailyTask) {
+  function handleOpenFocusTimer(
+    task: DailyTask,
+    row?: { sha: string; locator: DailyTaskLocator }
+  ) {
     const currentSnapshot = snapshotRef.current;
     if (acting || isPendingForDate(date) || !isReadySnapshotFor(currentSnapshot, date)) return;
+    if (row) {
+      if (currentSnapshot.sha !== row.sha) {
+        void loadDay(date);
+        return;
+      }
+      const located = locateTask(currentSnapshot.tasks, row.locator);
+      if (!located || located.id !== task.id) {
+        void loadDay(date);
+        return;
+      }
+      task = located;
+    }
     setErrorForDate(date, null);
 
     const storage = readFocusTimerStorage(currentSnapshot.tasks, date);
@@ -1338,7 +1384,12 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       disabled={busy}
       onFocusLocate={() => setFocusTimerOpen(true)}
       onStartFocus={() => {
-        if (currentCandidate) handleOpenFocusTimer(currentCandidate.row.task);
+        if (currentCandidate) {
+          handleOpenFocusTimer(currentCandidate.row.task, {
+            sha: readySnapshot.sha,
+            locator: currentCandidate.row.locator,
+          });
+        }
       }}
       onSwap={swapCandidate}
       onSnooze={() => {
@@ -1390,8 +1441,10 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           </p>
         )}
         {projection.status === "ready" && viewRows.length > 0 ? (
+          <div>
+          {viewRows.some((row) => !row.task.done) && (
           <ul className="space-y-0.5 -mx-2">
-            {viewRows.map(({task, originalIndex, locator}) => {
+            {viewRows.filter((row) => !row.task.done).map(({task, originalIndex, locator}) => {
               const isSub = task.indentLevel > 0;
               const iconSize = isSub ? "w-5 h-5" : "w-6 h-6";
               const isRollover = task.displayText.includes("🔄");
@@ -1411,7 +1464,9 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                     {/* Toggle and subtask actions are siblings to keep the HTML valid. */}
                     <div className="flex min-h-[3.5rem] w-full items-center rounded-xl transition-colors hover:bg-[var(--farm-green-soft)]/60">
                       <button
-                        onClick={() => handleToggle(originalIndex)}
+                        onClick={() =>
+                          handleToggle(originalIndex, { sha: readySnapshot.sha, locator })
+                        }
                         disabled={busy}
                         aria-label={task.done ? `标记「${task.displayText}」为未完成` : `标记「${task.displayText}」为已完成`}
                         className="flex min-h-[3.5rem] min-w-0 flex-1 touch-manipulation items-center gap-3 px-3 py-3 text-left disabled:opacity-50"
@@ -1530,7 +1585,10 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleOpenFocusTimer(task);
+                            handleOpenFocusTimer(task, {
+                              sha: readySnapshot.sha,
+                              locator,
+                            });
                           }}
                           disabled={busy}
                           aria-label={isFocusActive ? `继续「${task.displayText}」的计时` : `为「${task.displayText}」开始计时`}
@@ -1652,7 +1710,12 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteTask(task)}
+                                onClick={() =>
+                                  void handleDeleteTask(task, {
+                                    sha: readySnapshot.sha,
+                                    locator,
+                                  })
+                                }
                                 disabled={busy || deletingTaskId === task.id}
                                 className="flex min-h-9 min-w-[4.5rem] items-center justify-center gap-1.5 rounded-lg bg-[var(--farm-danger)] px-3 text-xs font-semibold text-[var(--farm-paper-raised)] transition-opacity hover:opacity-90 disabled:opacity-60"
                               >
@@ -1717,6 +1780,39 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
               );
             })}
           </ul>
+          )}
+          {viewRows.some((row) => row.task.done) && (
+            <details className="mt-2 border-t border-[var(--farm-line)]/70 pt-2">
+              <summary className="min-h-10 cursor-pointer text-sm text-[var(--farm-muted)]">
+                已完成 · {viewRows.filter((row) => row.task.done).length}
+              </summary>
+              <ul className="mt-1 space-y-0.5 -mx-2">
+                {viewRows.filter((row) => row.task.done).map(({task, originalIndex, locator}) => {
+                  const cleanText = task.displayText.replace(/🔄/g, "").trim();
+                  return (
+                    <li key={task.id} className="flex items-center gap-3 rounded-xl px-3 py-2 text-sm text-[var(--farm-muted)]">
+                      <CheckCircle2 className="size-4 shrink-0 text-[var(--farm-green)]" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggle(originalIndex, { sha: readySnapshot.sha, locator })
+                        }
+                        disabled={busy}
+                        aria-label={`标记「${task.displayText}」为未完成`}
+                        className="min-h-10 min-w-0 flex-1 text-left line-through disabled:opacity-50"
+                      >
+                        {cleanText}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
+          {viewRows.every((row) => row.task.done) && (
+            <p className="py-4 text-center text-sm text-[var(--farm-muted)]">清单上的事都完成了。</p>
+          )}
+          </div>
         ) : (
           <p className="py-6 text-center text-sm text-[var(--farm-muted)]">清单上的事都完成了。</p>
         )}
@@ -1729,7 +1825,12 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
               placeholder="添加任务..."
               value={newTask}
               onChange={(e) => updateDraft(date, { newTask: e.target.value })}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void handleAddTask(); } }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleAddTask();
+                }
+              }}
               disabled={busy}
               className="farm-input h-11 text-base"
             />

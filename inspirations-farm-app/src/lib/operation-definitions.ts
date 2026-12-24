@@ -221,7 +221,7 @@ function requireSubtreeInSchedule(content: string, task: DailyTask): void {
 }
 
 function requireScheduleForContentMutation(
-  file: { text: string; oid: string } | undefined,
+  file: { text: string; oid: string } | null | undefined,
   request: OperationRequest,
 ): void {
   if (!file) return;
