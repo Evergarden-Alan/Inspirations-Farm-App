@@ -12,6 +12,7 @@ test("api helper exposes operation calls and only retries GET requests", () => {
   assert.match(api, /method === "GET"/);
   assert.match(api, /retryOnNetworkError/);
   assert.match(api, /pending_verification/);
+  assert.match(api, /createOperationId\(\)/);
 });
 
 test("UI components write only through apiOperation", () => {
@@ -55,6 +56,35 @@ test("daily pending operations are surfaced and verified before replay", () => {
   assert.match(daily, /targetDate/);
   assert.match(daily, /核对结果/);
   assert.ok(!daily.includes('result.state === "pending_verification" ? 503'));
+});
+
+test("capture surfaces bind every operation to a pending intent before submit", () => {
+  for (const file of [
+    "../src/components/app-shell/capture-fab.tsx",
+    "../src/features/jottings/jottings-card.tsx",
+    "../src/features/inspirations/inspiration-feed.tsx",
+  ]) {
+    const source = read(file);
+    assert.match(source, /usePendingOperations/);
+    assert.match(source, /PendingOperationNotice/);
+    assert.match(source, /getOperationStatus/);
+    assert.match(source, /operationId: operation\.operationId/);
+  }
+  const feed = read("../src/features/inspirations/inspiration-feed.tsx");
+  for (const kind of [
+    "createInspiration",
+    "appendInspirationPatch",
+    "pushIdeaToDaily",
+    "setInspirationStatus",
+    "deleteInspiration",
+  ]) {
+    const index = feed.indexOf(`apiOperation(\n        "${kind}"`) >= 0
+      ? feed.indexOf(`"${kind}"`)
+      : feed.indexOf(`"${kind}"`);
+    assert.ok(index >= 0, `missing ${kind}`);
+    const window = feed.slice(index, index + 600);
+    assert.match(window, /operationId: operation\.operationId/, `${kind} missing operationId`);
+  }
 });
 
 test("client requests use generation gates, sourced events and per-idea append drafts", () => {

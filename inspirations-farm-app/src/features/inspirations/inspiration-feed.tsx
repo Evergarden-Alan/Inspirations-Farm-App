@@ -9,8 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { getSurvivalLabel, getSurvivalColor } from "@/lib/time";
-import { apiFetch, apiOperation, AuthError } from "@/lib/api";
+import { apiFetch, apiOperation, AuthError, getOperationStatus } from "@/lib/api";
 import { createRequestGate } from "@/lib/request-generation";
+import { PendingOperationNotice } from "@/components/pending-operation-notice";
+import { usePendingOperations, type OperationIntent } from "@/lib/use-pending-operations";
 import {
   createSourceId,
   DAILY_UPDATED_EVENT,
@@ -73,6 +75,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   );
   const [loading, setLoading] = useState(!initialItems);
   const [submitting, setSubmitting] = useState(false);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [filterPriority, setFilterPriority] = useState("all");
@@ -86,6 +89,18 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const [sourceId] = useState(createSourceId);
   const gateRef = useRef(createRequestGate());
   const archivedGateRef = useRef(createRequestGate());
+  const {
+    pendingOperations,
+    acquire,
+    markPending,
+    release,
+    clear,
+  } = usePendingOperations();
+  const pendingPlant = pendingOperations.some(
+    (operation) => operation.intentKey === "plant-inspiration"
+  );
+  const pendingForItem = (itemId: string) =>
+    pendingOperations.some((operation) => operation.targetId === itemId);
 
   // ── Fetch list ──────────────────────────────────────
   const fetchItems = useCallback(async () => {
@@ -129,7 +144,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   // ── Create inspiration ──────────────────────────────
   async function handlePlant() {
     const text = content.trim();
-    if (!text || submitting) return;
+    if (!text || submitting || verifyingId) return;
 
     // Input validation: enforce reasonable limits to prevent abuse
     if (text.length > 10000) {
@@ -152,30 +167,49 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       setError("标签过长（每个最多 50 字符）");
       return;
     }
+    const operation = acquire({
+      intentKey: "plant-inspiration",
+      kind: "createInspiration",
+      draft: content,
+    });
+    if (!operation) return;
 
     setSubmitting(true);
     setError(null);
 
     try {
-      const result = await apiOperation("createInspiration", {
-        content: text,
-        priority: newPriority,
-        tags,
-      });
+      const result = await apiOperation(
+        "createInspiration",
+        {
+          content: text,
+          priority: newPriority,
+          tags,
+        },
+        { operationId: operation.operationId }
+      );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
-        setContent("");
-        setNewPriority("p2");
-        setNewTags("");
+        if (operation.draft === null || content === operation.draft) {
+          setContent("");
+          setNewPriority("p2");
+          setNewTags("");
+        }
         textareaRef.current?.focus();
         await fetchItems();
         router.refresh();
-      } else if (result.state === "pending_verification") {
-        setError("结果待确认，请刷新核对");
       } else {
         setError(result.error ?? "Failed to create");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setSubmitting(false);
     }
@@ -183,24 +217,41 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   // ── Mark complete ───────────────────────────────────
   async function handleComplete(item: Inspiration) {
+    const operation = acquire({
+      intentKey: `status:complete:${item.id}`,
+      kind: "setInspirationStatus",
+      targetId: item.id,
+    });
+    if (!operation) return;
     setActionLoading(item.sha);
     setError(null);
     try {
       const result = await apiOperation(
         "setInspirationStatus",
         { status: "completed" },
-        { targetId: item.id, baseRevision: item.sha },
+        { operationId: operation.operationId, targetId: item.id, baseRevision: item.sha },
       );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
-        setItems((prev) => prev.filter((i) => i.sha !== item.sha));
-        toast.success("灵感已完成 ✓");
-      } else if (result.state === "pending_verification") {
-        toast.error("结果待确认，请刷新核对");
+        if (result.state === "duplicate" || result.state === "noop") {
+          await fetchItems();
+        } else {
+          setItems((prev) => prev.filter((i) => i.sha !== item.sha));
+          toast.success("灵感已完成 ✓");
+        }
       } else {
         toast.error(result.error ?? "Failed to update");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) toast.error("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setActionLoading(null);
     }
@@ -235,15 +286,31 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   }
 
   async function handleArchive(item: Inspiration) {
+    const operation = acquire({
+      intentKey: `status:archive:${item.id}`,
+      kind: "setInspirationStatus",
+      targetId: item.id,
+    });
+    if (!operation) return;
     setActionLoading(item.sha);
     setError(null);
     try {
       const result = await apiOperation(
         "setInspirationStatus",
         { status: "completed" },
-        { targetId: item.id, baseRevision: item.sha },
+        { operationId: operation.operationId, targetId: item.id, baseRevision: item.sha },
       );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
+        if (result.state === "duplicate" || result.state === "noop") {
+          await fetchItems();
+          if (showArchived) await fetchArchived();
+          return;
+        }
         const newSha = String(result.result?.sha ?? item.sha);
         setItems((prev) => prev.filter((i) => i.path !== item.path));
         setArchivedItems((prev) =>
@@ -253,64 +320,103 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         );
         setShowArchived(true);
         toast.success(`已归档「${item.title}」`);
-      } else if (result.state === "pending_verification") {
-        toast.error("结果待确认，请刷新核对");
       } else {
         toast.error(result.error ?? "归档失败");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) toast.error("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setActionLoading(null);
     }
   }
 
   async function handleRestoreArchived(item: Inspiration) {
+    const operation = acquire({
+      intentKey: `status:restore:${item.id}`,
+      kind: "setInspirationStatus",
+      targetId: item.id,
+    });
+    if (!operation) return;
     setActionLoading(item.sha);
     setError(null);
     try {
       const result = await apiOperation(
         "setInspirationStatus",
         { status: "active" },
-        { targetId: item.id, baseRevision: item.sha },
+        { operationId: operation.operationId, targetId: item.id, baseRevision: item.sha },
       );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
         setArchivedItems((prev) => prev.filter((entry) => entry.path !== item.path));
         await fetchItems();
+        if (result.state === "duplicate" || result.state === "noop") {
+          if (showArchived) await fetchArchived();
+          return;
+        }
         toast.success("已恢复灵感");
-      } else if (result.state === "pending_verification") {
-        toast.error("结果待确认，请刷新核对");
       } else {
         toast.error(result.error ?? "恢复失败");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) toast.error("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setActionLoading(null);
     }
   }
 
   async function execPermanentDelete(item: Inspiration) {
+    const operation = acquire({
+      intentKey: `delete:${item.id}`,
+      kind: "deleteInspiration",
+      targetId: item.id,
+    });
+    if (!operation) return;
     setActionLoading(item.sha);
     setError(null);
     try {
       const result = await apiOperation(
         "deleteInspiration",
         {},
-        { targetId: item.id, baseRevision: item.sha },
+        { operationId: operation.operationId, targetId: item.id, baseRevision: item.sha },
       );
+      if (result.state === "pending_verification") {
+        setPermanentDeleteFor(null);
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
+        if (result.state === "duplicate" || result.state === "noop") {
+          setPermanentDeleteFor(null);
+          await fetchItems();
+          if (showArchived) await fetchArchived();
+          return;
+        }
         setItems((prev) => prev.filter((i) => i.path !== item.path));
         setArchivedItems((prev) => prev.filter((i) => i.path !== item.path));
         setPermanentDeleteFor(null);
         toast.success(`已永久删除「${item.title}」`);
-      } else if (result.state === "pending_verification") {
-        toast.error("结果待确认，请刷新核对");
       } else {
         toast.error(result.error ?? "永久删除失败");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) toast.error("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setActionLoading(null);
     }
@@ -335,40 +441,76 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   const [appendDrafts, setAppendDrafts] = useState<Record<string, string>>({});
 
   async function handlePushToDaily(item: Inspiration) {
+    const date = viewDate;
+    const operation = acquire({
+      intentKey: `push:${item.id}:${date}`,
+      kind: "pushIdeaToDaily",
+      targetDate: date,
+      targetId: item.id,
+    });
+    if (!operation) return;
     setPushingId(item.id);
     setError(null);
     try {
-      const date = viewDate;
       const dailyRes = await apiFetch(`/api/daily?date=${date}`);
       const dailyData = await dailyRes.json();
       const baseRevision = dailyData.exists ? dailyData.sha : null;
       const result = await apiOperation(
         "pushIdeaToDaily",
         { ideaId: item.id },
-        { targetDate: date, baseRevision },
+        { operationId: operation.operationId, targetDate: date, targetId: item.id, baseRevision },
       );
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
       if (result.ok) {
         toast.success("已推送到今日日程 ✓");
         const content = String(result.result?.content ?? "");
         const sha = String(result.result?.sha ?? "");
         const path = String(result.result?.path ?? "");
-        if (content && sha && path) {
+        if (content && sha && path && result.state !== "duplicate") {
           window.dispatchEvent(
             new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
               detail: { sourceId, date, path, sha, content },
             })
           );
+        } else {
+          const refreshed = await apiFetch(`/api/daily?date=${encodeURIComponent(date)}`);
+          const refreshedData = await refreshed.json();
+          if (
+            refreshedData.ok &&
+            refreshedData.exists &&
+            typeof refreshedData.content === "string" &&
+            typeof refreshedData.sha === "string" &&
+            typeof refreshedData.path === "string"
+          ) {
+            window.dispatchEvent(
+              new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+                detail: {
+                  sourceId,
+                  date,
+                  path: refreshedData.path,
+                  sha: refreshedData.sha,
+                  content: refreshedData.content,
+                },
+              })
+            );
+          }
         }
         router.refresh();
       } else if (result.code === "DUPLICATE_IDEA") {
         toast.info("此灵感已在今日日程中");
-      } else if (result.state === "pending_verification") {
-        setError("结果待确认，请刷新核对");
       } else {
         setError(result.error ?? "Failed to push");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setPushingId(null);
     }
@@ -376,8 +518,16 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   // ── Append patch ─────────────────────────────────────
   async function handleAppend(item: Inspiration) {
-    const text = (appendDrafts[item.id] ?? "").trim();
+    const draftRaw = appendDrafts[item.id] ?? "";
+    const text = draftRaw.trim();
     if (!text) return;
+    const operation = acquire({
+      intentKey: `append:${item.id}`,
+      kind: "appendInspirationPatch",
+      targetId: item.id,
+      draft: draftRaw,
+    });
+    if (!operation) return;
 
     setActionLoading(item.sha);
     setError(null);
@@ -386,18 +536,25 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
       const result = await apiOperation(
         "appendInspirationPatch",
         { content: text },
-        { targetId: item.id, baseRevision: item.sha },
+        { operationId: operation.operationId, targetId: item.id, baseRevision: item.sha },
       );
-      if (result.ok && result.state !== "noop") {
-        setAppendDrafts((prev) => {
-          const next = { ...prev };
-          delete next[item.id];
-          return next;
-        });
-        setAppendingId((current) => current === item.id ? null : current);
+      if (result.state === "pending_verification") {
+        markPending(operation);
+        return;
+      }
+      release(operation);
+      if (result.ok) {
+        if (operation.draft === null || appendDrafts[item.id] === operation.draft) {
+          setAppendDrafts((prev) => {
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+          });
+          setAppendingId((current) => current === item.id ? null : current);
+        }
         const patch = result.result?.patch as { time: string; content: string } | undefined;
         const sha = String(result.result?.sha ?? item.sha);
-        if (patch) {
+        if (result.state !== "noop" && result.state !== "duplicate" && patch) {
           setItems((prev) =>
             prev.map((i) =>
               i.path === item.path
@@ -405,22 +562,19 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                 : i
             )
           );
+        } else {
+          await fetchItems();
         }
         router.refresh();
-      } else if (result.ok) {
-        setAppendDrafts((prev) => {
-          const next = { ...prev };
-          delete next[item.id];
-          return next;
-        });
-        setAppendingId((current) => current === item.id ? null : current);
-      } else if (result.state === "pending_verification") {
-        setError("结果待确认，请刷新核对");
       } else {
         setError(result.error ?? "Failed to append patch");
       }
     } catch (err) {
-      if (!(err instanceof AuthError)) setError("Network error");
+      if (err instanceof AuthError) {
+        release(operation);
+        return;
+      }
+      markPending(operation);
     } finally {
       setActionLoading(null);
     }
@@ -432,6 +586,82 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
 
   function handleAppendTextChange(itemId: string, text: string) {
     setAppendDrafts((prev) => ({ ...prev, [itemId]: text }));
+  }
+
+  async function handleVerifyPending(operation: OperationIntent) {
+    if (verifyingId) return;
+    setVerifyingId(operation.operationId);
+    setError(null);
+    try {
+      const status = await getOperationStatus(operation.operationId);
+      if (status.state !== "committed") {
+        setError("结果仍未确认，请稍后重新核对");
+        return;
+      }
+      clear(operation.operationId);
+      if (operation.intentKey === "plant-inspiration") {
+        if (operation.draft === null || content === operation.draft) {
+          setContent("");
+          setNewPriority("p2");
+          setNewTags("");
+        }
+        await fetchItems();
+        router.refresh();
+      } else if (operation.kind === "appendInspirationPatch") {
+        const itemId = operation.targetId ?? "";
+        if (operation.draft === null || appendDrafts[itemId] === operation.draft) {
+          setAppendDrafts((prev) => {
+            const next = { ...prev };
+            delete next[itemId];
+            return next;
+          });
+          setAppendingId((current) => (current === itemId ? null : current));
+        }
+        await fetchItems();
+      } else if (operation.kind === "pushIdeaToDaily") {
+        const targetDate = operation.targetDate;
+        if (targetDate) {
+          const res = await apiFetch(`/api/daily?date=${encodeURIComponent(targetDate)}`);
+          const data = await res.json();
+          if (
+            data.ok &&
+            data.exists &&
+            typeof data.content === "string" &&
+            typeof data.sha === "string" &&
+            typeof data.path === "string"
+          ) {
+            window.dispatchEvent(
+              new CustomEvent<DailyUpdatedDetail>(DAILY_UPDATED_EVENT, {
+                detail: {
+                  sourceId,
+                  date: targetDate,
+                  path: data.path,
+                  sha: data.sha,
+                  content: data.content,
+                },
+              })
+            );
+          }
+        }
+        toast.success("已推送到今日日程 ✓");
+        router.refresh();
+      } else if (operation.kind === "setInspirationStatus") {
+        await fetchItems();
+        if (showArchived) await fetchArchived();
+        router.refresh();
+      } else if (operation.kind === "deleteInspiration") {
+        setPermanentDeleteFor((current) =>
+          current && current.id === operation.targetId ? null : current
+        );
+        await fetchItems();
+        if (showArchived) await fetchArchived();
+        router.refresh();
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) setError("核对失败，请稍后重试");
+    } finally {
+      setVerifyingId(null);
+    }
   }
 
   // ── Filtering ───────────────────────────────────────
@@ -485,11 +715,13 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      handlePlant();
+      void handlePlant();
     }
   }
 
   // ── Render ──────────────────────────────────────────
+  const plantControlsDisabled = submitting || verifyingId !== null || pendingPlant;
+
   return (
     <div className="space-y-5 pb-12">
       {/* Section header */}
@@ -539,7 +771,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
           value={content}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          disabled={submitting}
+          disabled={plantControlsDisabled}
         />
 
         {/* Priority + Tags controls */}
@@ -547,7 +779,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
           <PriorityPicker
             value={newPriority}
             onChange={setNewPriority}
-            disabled={submitting}
+            disabled={plantControlsDisabled}
           />
 
           {/* Tags input */}
@@ -555,7 +787,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
             placeholder="标签, 逗号分隔"
             value={newTags}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewTags(e.target.value)}
-            disabled={submitting}
+            disabled={plantControlsDisabled}
             className="farm-input h-9 text-xs sm:max-w-[190px]"
           />
         </div>
@@ -563,8 +795,8 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
         <div className="flex items-center justify-between">
           <span className="font-mono text-[10px] tracking-wide text-[var(--farm-muted)]">CTRL + ENTER · 快捷种下</span>
           <Button
-            onClick={handlePlant}
-            disabled={submitting || !content.trim()}
+            onClick={() => void handlePlant()}
+            disabled={plantControlsDisabled || !content.trim()}
             className="farm-primary-button min-h-[44px] gap-1.5 px-5"
           >
             {!submitting && <Sprout className="size-4" />}
@@ -572,6 +804,15 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
           </Button>
         </div>
       </section>
+
+      {pendingOperations.map((operation) => (
+        <PendingOperationNotice
+          key={operation.operationId}
+          operation={operation}
+          disabled={submitting || verifyingId !== null}
+          onVerify={(record) => void handleVerifyPending(record)}
+        />
+      ))}
 
       {/* Error */}
       {error && (
@@ -683,7 +924,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                     <button
                       type="button"
                       onClick={() => void handleRestoreArchived(item)}
-                      disabled={actionLoading !== null}
+                      disabled={actionLoading !== null || verifyingId !== null || pendingForItem(item.id)}
                       className="text-xs font-semibold text-[var(--farm-green)] disabled:opacity-50"
                     >
                       恢复
@@ -691,7 +932,7 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                     <button
                       type="button"
                       onClick={() => setPermanentDeleteFor(item)}
-                      disabled={actionLoading !== null}
+                      disabled={actionLoading !== null || verifyingId !== null || pendingForItem(item.id)}
                       className="text-xs text-[var(--farm-danger)] disabled:opacity-50"
                     >
                       永久删除…
@@ -722,7 +963,11 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
               <button
                 type="button"
                 onClick={() => setPermanentDeleteFor(null)}
-                disabled={actionLoading !== null}
+                disabled={
+                  actionLoading !== null ||
+                  verifyingId !== null ||
+                  pendingForItem(permanentDeleteFor.id)
+                }
                 className="min-h-10 rounded-lg px-3 text-xs text-[var(--farm-muted)] hover:bg-[var(--farm-paper-deep)] disabled:opacity-50"
               >
                 取消
@@ -730,7 +975,11 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
               <button
                 type="button"
                 onClick={() => void execPermanentDelete(permanentDeleteFor)}
-                disabled={actionLoading !== null}
+                disabled={
+                  actionLoading !== null ||
+                  verifyingId !== null ||
+                  pendingForItem(permanentDeleteFor.id)
+                }
                 className="min-h-10 rounded-lg bg-[var(--farm-danger)] px-4 text-xs font-semibold text-[var(--farm-paper-raised)] disabled:opacity-50"
               >
                 确认永久删除
@@ -775,7 +1024,12 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
                   onAppendTextChange={(text) => handleAppendTextChange(item.id, text)}
-                  disabled={actionLoading === item.sha}
+                  disabled={
+                    actionLoading === item.sha ||
+                    pushingId === item.id ||
+                    verifyingId !== null ||
+                    pendingForItem(item.id)
+                  }
                   pushing={pushingId === item.id}
                   appending={appendingId === item.id}
                   appendText={appendDrafts[item.id] ?? ""}
@@ -801,7 +1055,12 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
                   onAppend={handleAppend}
                   onAppendToggle={handleAppendToggle}
                   onAppendTextChange={(text) => handleAppendTextChange(item.id, text)}
-                  disabled={actionLoading === item.sha}
+                  disabled={
+                    actionLoading === item.sha ||
+                    pushingId === item.id ||
+                    verifyingId !== null ||
+                    pendingForItem(item.id)
+                  }
                   pushing={pushingId === item.id}
                   appending={appendingId === item.id}
                   appendText={appendDrafts[item.id] ?? ""}

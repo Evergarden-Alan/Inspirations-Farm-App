@@ -457,3 +457,390 @@ test("R3 灵感快速捕获待核对保留草稿且重复提交不换 ID", async
   expect(statusUrls[0]).toContain(String(operationBodies[0].operationId));
   expect(operationBodies.length).toBe(1);
 });
+
+async function seedInspiration(request: APIRequestContext, content: string) {
+  const created = await request.post(`${ORIGIN}/api/operations`, {
+    headers: { Origin: ORIGIN },
+    data: {
+      operationId: randomUUID(),
+      kind: "createInspiration",
+      targetDate: null,
+      targetId: null,
+      baseRevision: null,
+      payload: { content, priority: "p2", tags: [] },
+    },
+  });
+  expect(created.status()).toBe(200);
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    const res = await request.get(`${ORIGIN}/api/github`);
+    const data = await res.json();
+    const item = (data.items as Array<Record<string, unknown>>).find(
+      (candidate) =>
+        String(candidate.title ?? "").includes(content) ||
+        String(candidate.content ?? "").includes(content)
+    );
+    if (item) return item;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error("seedInspiration did not become readable");
+}
+
+test("R3 灵感页创建待核对保留草稿且确认后刷新", async ({ page }) => {
+  test.setTimeout(120_000);
+  const suffix = randomUUID().slice(0, 8);
+  const draft = `feed-plant-${suffix}`;
+
+  await login(page.request);
+  const listRequests: string[] = [];
+  let listPayload: Record<string, unknown> = { ok: true, items: [] };
+  await page.route(/\/api\/github$/, (route) => {
+    listRequests.push(route.request().url());
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(listPayload),
+    });
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: statusUrls.length === 1 ? "pending_verification" : "committed",
+        operationId,
+        revision: statusUrls.length === 1 ? null : "e".repeat(40),
+      }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const textarea = page.getByPlaceholder("此刻有什么灵感...");
+  await expect(textarea).toBeVisible({ timeout: 15_000 });
+  await textarea.fill(draft);
+  await page.getByRole("button", { name: "种下灵感" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: "结果待确认" });
+  await expect(notice).toBeVisible();
+  await expect(textarea).toHaveValue(draft);
+  await expect(textarea).toBeDisabled();
+  expect(operationBodies[0].kind).toBe("createInspiration");
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+
+  await textarea.evaluate((element) => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })
+    );
+  });
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toBeVisible();
+  await expect(page.getByText("结果仍未确认，请稍后重新核对")).toBeVisible();
+
+  listPayload = { ok: true, items: [] };
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(2);
+  await expect(notice).toHaveCount(0);
+  await expect(textarea).toHaveValue("");
+  await expect.poll(() => listRequests.length).toBeGreaterThanOrEqual(1);
+  expect(statusUrls[0]).toBe(statusUrls[1]);
+  expect(operationBodies.length).toBe(1);
+});
+
+test("R3 灵感追加待核对保留草稿且确认后刷新补丁", async ({ page }) => {
+  test.setTimeout(120_000);
+  const suffix = randomUUID().slice(0, 8);
+  const seedText = `feed-append-${suffix}`;
+  const appendText = `append-draft-${suffix}`;
+  await login(page.request);
+  const seeded = await seedInspiration(page.request, seedText);
+
+  let listPayload = { ok: true, items: [seeded] };
+  const listRequests: string[] = [];
+  await page.route(/\/api\/github$/, (route) => {
+    listRequests.push(route.request().url());
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(listPayload),
+    });
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "d".repeat(40) }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const card = page.locator(".farm-seed-card").filter({ hasText: seedText }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.hover();
+  await card.getByTitle("追加记录").click();
+  const appendBox = card.getByPlaceholder("补充一下这个想法...");
+  await expect(appendBox).toBeVisible();
+  await appendBox.fill(appendText);
+  await card.getByRole("button", { name: "发送" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+
+  const notice = page.getByRole("alert").filter({ hasText: "结果待确认" });
+  await expect(notice).toBeVisible();
+  await expect(appendBox).toHaveValue(appendText);
+  await expect(appendBox).toBeDisabled();
+  expect(operationBodies[0].kind).toBe("appendInspirationPatch");
+  expect(operationBodies[0].targetId).toBe(seeded.id);
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+
+  await appendBox.evaluate((element) => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })
+    );
+  });
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  listPayload = {
+    ok: true,
+    items: [{ ...seeded, patches: [{ time: "2026-12-24 10:00", content: appendText }] }],
+  };
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByText("1条更新", { exact: false })).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByPlaceholder("补充一下这个想法...")).toHaveCount(0);
+  expect(listRequests.length).toBeGreaterThanOrEqual(1);
+  expect(operationBodies.length).toBe(1);
+});
+
+test("R3 灵感完成待核对保留条目且确认后刷新列表", async ({ page }) => {
+  test.setTimeout(120_000);
+  const suffix = randomUUID().slice(0, 8);
+  const seedText = `feed-complete-${suffix}`;
+  await login(page.request);
+  const seeded = await seedInspiration(page.request, seedText);
+
+  let listPayload = { ok: true, items: [seeded] };
+  await page.route(/\/api\/github$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(listPayload),
+    })
+  );
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "c".repeat(40) }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const card = page.locator(".farm-seed-card").filter({ hasText: seedText }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.hover();
+  await card.getByTitle("完成").click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: "结果待确认" });
+  await expect(notice).toBeVisible();
+  await expect(card).toBeVisible();
+  expect(operationBodies[0].kind).toBe("setInspirationStatus");
+  expect(operationBodies[0].targetId).toBe(seeded.id);
+  await expect(card.getByTitle("完成")).toBeDisabled();
+
+  await card.getByTitle("完成").evaluate((element) => (element as HTMLElement).click());
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  listPayload = { ok: true, items: [] };
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  expect(operationBodies.length).toBe(1);
+});
+
+test("R3 推送灵感待核对保留原目标日期且确认后刷新该日", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const seedText = `feed-push-${suffix}`;
+  await login(page.request);
+  const seeded = await seedInspiration(page.request, seedText);
+
+  const dailyPayload = {
+    ok: true,
+    exists: true,
+    path: `Journal/Daily/${today}.md`,
+    sha: "a".repeat(40),
+    content: "---\ndate: " + today + "\n---\n# 当日日程\n\n",
+  };
+  const dailyRequests: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    dailyRequests.push(date);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dailyPayload),
+    });
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "f".repeat(40) }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const card = page.locator(".farm-seed-card").filter({ hasText: seedText }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.hover();
+  await card.getByTitle("推送到今日").click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  expect(operationBodies[0].kind).toBe("pushIdeaToDaily");
+  expect(operationBodies[0].targetDate).toBe(today);
+  expect(operationBodies[0].targetId).toBe(seeded.id);
+  expect(operationBodies[0].baseRevision).toBe("a".repeat(40));
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+  await expect(card.getByTitle("推送到今日")).toBeDisabled();
+  await card.getByTitle("推送到今日").evaluate((element) => (element as HTMLElement).click());
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  const beforeVerify = dailyRequests.length;
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect.poll(() => dailyRequests.length).toBeGreaterThanOrEqual(beforeVerify + 1);
+  expect(operationBodies.length).toBe(1);
+});
+
+test("R3 永久删除待核对保留条目且确认后刷新列表", async ({ page }) => {
+  test.setTimeout(120_000);
+  const suffix = randomUUID().slice(0, 8);
+  const seedText = `feed-delete-${suffix}`;
+  await login(page.request);
+  const seeded = await seedInspiration(page.request, seedText);
+
+  let listPayload = { ok: true, items: [seeded] };
+  await page.route(/\/api\/github$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(listPayload),
+    })
+  );
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "b".repeat(40) }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const card = page.locator(".farm-seed-card").filter({ hasText: seedText }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.hover();
+  await card.getByTitle("更多操作").click();
+  await page.getByRole("menuitem", { name: "永久删除…" }).click();
+  const confirmDialog = page.getByRole("dialog", { name: "确认永久删除" });
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole("button", { name: "确认永久删除" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: "结果待确认" });
+  await expect(notice).toBeVisible();
+  await expect(card).toBeVisible();
+  await expect(confirmDialog).toHaveCount(0);
+  expect(operationBodies[0].kind).toBe("deleteInspiration");
+  expect(operationBodies[0].targetId).toBe(seeded.id);
+  await expect(card.getByTitle("更多操作")).toBeDisabled();
+  await card.getByTitle("更多操作").evaluate((element) => (element as HTMLElement).click());
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  listPayload = { ok: true, items: [] };
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  expect(operationBodies.length).toBe(1);
+});
