@@ -6,7 +6,7 @@
 
 - 起点：`main@347a129`；计划提交：`58aee98`。
 - F2 提交：`4200c54`（引用/定义共享语义）、`c450de9`（灵感推入任务 ID 与校验）。
-- F3 提交：`d398e3b`（共享 pending registry/notice）、`6308c12`（杂记新增/图片）、`808dab4`（灵感快速捕获）、`9a4e946`（灵感页创建/追加/推送/状态/删除）。
+- F3 提交：`d398e3b`（共享 pending registry/notice）、`6308c12`（杂记新增/图片）、`808dab4`（灵感快速捕获）、`9a4e946`（灵感页创建/追加/推送/状态/删除）、`06d198a`（推送前读取日记失败不发起写操作）。
 - 所有测试只使用隔离测试仓库 `inspirations-farm-test-vault`、合成 `page.route` 响应与固定北京时间；未读取真实 vault，未调用模型，未改生产 Hermes/部署。
 
 ## 2. R2 / R3 基线红灯
@@ -47,6 +47,7 @@
 | 灵感追加 | `R3 灵感追加待核对保留草稿且确认后刷新补丁` | 通过：保留 appendDrafts/ID，确认后刷新补丁并关闭输入 |
 | 灵感完成 | `R3 灵感完成待核对保留条目且确认后刷新列表` | 通过：pending 条目保留且动作锁定，确认后按列表刷新移除 |
 | 灵感推送今日 | `R3 推送灵感待核对保留原目标日期且确认后刷新该日` | 通过：pending 绑定原 `targetDate/operationId/baseRevision`，确认后按原日期 GET 并派发事件 |
+| 推送前读取日记失败 | `R3 推送前读取日记失败不发起写操作且不产生未决记录` | 通过：读取今日日程失败时零写请求、不创建 pending、可重试 |
 | 灵感永久删除 | `R3 永久删除待核对保留条目且确认后刷新列表` | 通过：pending 保留条目，关闭确认框以免遮挡核对，确认后刷新列表移除 |
 | 重放/自动重建边界 | 所有入口未自动重放、未换 operationId；确认只走 GET `/api/operations/{id}` | 通过（合成） |
 
@@ -68,7 +69,10 @@ cd inspirations-farm-app && set -a && source ../.env.test.local && set +a && npx
 - Hermes：**20 tests / 20 pass**
 - `typecheck`、`lint`、`build`：exit 0
 - `test:recovery`：`recovery-drill: passed (tasks=2, notes=1, media=1, files=4)`
-- 完整 E2E：**34 passed (3.4m)** —— 原有 10 条 + F1 14 条 + F3 新增 10 条全部通过；F2 无独立浏览器 E2E（由 operation plan 与共享 fixture 覆盖）。
+- 完整 E2E：**35 passed (5.5m)** —— 原有 10 条 + F1 14 条 + F3 新增 11 条全部通过；F2 无独立浏览器 E2E（由 operation plan 与共享 fixture 覆盖）。
+- 测试稳定性处理：
+  - 首次全量运行有 2 条既有/旧测试抖动：`R1 旧日恢复提示可直接丢弃且不打开计时器`（页面自动恢复专注弹层后点击切换被遮挡）改为待初始弹层结束后再注入待丢弃存储；`render-regression` 因隔离测试仓库累积的 F3 合成灵感超过 30 条、默认仅前 30 条未虚拟化展示，改为先搜索 `Render fixture` 再断言（测试夹具问题，不改变产品行为）。
+  - 推送前读取日记 503 的用例先真实跑红（`读取今日日程失败` 提示不存在且会继续发起写请求），修复后转绿；常规全量复跑 35/35 通过。
 
 ## 5. 主要文件
 

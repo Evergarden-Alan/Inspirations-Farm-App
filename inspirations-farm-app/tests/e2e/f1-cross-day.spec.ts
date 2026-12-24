@@ -1280,6 +1280,7 @@ test("R1 旧日恢复提示可直接丢弃且不打开计时器", async ({ page 
     timeout: 15_000,
   });
   await page.clock.runFor(1_000);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.evaluate(
     ({ task, path, date }) => {
       const ownerId = sessionStorage.getItem("farm_focus_tab_id") ?? "f1-tab-owner";

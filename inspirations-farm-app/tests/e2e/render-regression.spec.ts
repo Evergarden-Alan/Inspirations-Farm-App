@@ -10,6 +10,7 @@ test("renders Mermaid and KaTeX without executing raw HTML", async ({ page }) =>
   await page.getByRole("button", { name: "进入农场" }).click();
   await expect(page).toHaveURL(/\/inspirations$/);
 
+  await page.getByPlaceholder("搜索标题、内容、标签...").fill("Render fixture");
   await expect(page.getByText("Render fixture", { exact: true })).toBeVisible();
   await expect(page.locator(".mermaid-diagram svg").first()).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".katex").first()).toBeVisible();
