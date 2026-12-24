@@ -28,6 +28,9 @@ import {
   type DailyTask,
   type DailyTaskLocator,
 } from "@/lib/markdown-utils";
+import { projectToday } from "@/features/daily/today-projection";
+import { candidateKey, isSnoozed, rankCandidates } from "@/features/daily/next-action";
+import { NextActionCard } from "@/features/daily/next-action-card";
 import {
   clearFocusTimerState,
   createFocusTimerState,
@@ -185,6 +188,9 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const [focusSession, setFocusSession] = useState<FocusSession | null>(null);
   const [focusTimerOpen, setFocusTimerOpen] = useState(false);
   const [focusRecovery, setFocusRecovery] = useState<FocusRecovery | null>(null);
+  const [snoozedByDate, setSnoozedByDate] = useState<Record<string, Record<string, { snoozedUntil: number }>>>({});
+  const [candidateChoice, setCandidateChoice] = useState<Record<string, string | null>>({});
+  const [clockMs, setClockMs] = useState<number>(() => Date.now());
   const focusSessionRef = useRef<FocusSession | null>(null);
   const [sourceId] = useState(createSourceId);
   const [tabOwnerId] = useState(getTabOwnerId);
@@ -334,6 +340,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   useEffect(() => {
     focusSessionRef.current = focusSession;
   }, [focusSession]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // ── Recover focus state whenever the visible day snapshot changes ──
   useEffect(() => {
@@ -1221,18 +1232,119 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     );
   }
 
+  function snoozeCandidate(key: string) {
+    const now = clockMs;
+    const logical = new Date(`${date}T12:00:00+08:00`).getTime() + 16 * 60 * 60 * 1000;
+    const until = Math.min(now + 30 * 60 * 1000, logical);
+    setSnoozedByDate((prev) => ({
+      ...prev,
+      [date]: { ...(prev[date] ?? {}), [key]: { snoozedUntil: until } },
+    }));
+    if (candidateChoice[date] === key) {
+      setCandidateChoice((prev) => ({ ...prev, [date]: null }));
+    }
+    setClockMs(currentTimeMs());
+  }
+
+  function unsnoozeCandidate(key: string) {
+    setSnoozedByDate((prev) => {
+      const current = { ...(prev[date] ?? {}) };
+      delete current[key];
+      return { ...prev, [date]: current };
+    });
+  }
+
+  function swapCandidate() {
+    if (candidateRows.length < 2 || !currentCandidate) return;
+    const index = candidateRows.findIndex((row) => row.key === currentCandidate.key);
+    const next = candidateRows[(index + 1) % candidateRows.length];
+    setCandidateChoice((prev) => ({ ...prev, [date]: next.key }));
+  }
+
   const readySnapshot = snapshot;
-  const doneCount = readySnapshot.tasks.filter((t) => t.done).length;
-  const totalCount = readySnapshot.tasks.length;
+  const projection = projectToday(readySnapshot.content, readySnapshot.tasks);
+  const viewRows = projection.status === "ready" ? projection.rows : [];
+  const doneCount = projection.doneCount;
+  const totalCount = projection.leaves.length;
   const activeFocusTask = focusSession && focusSession.timer.date === date
     ? locateTask(readySnapshot.tasks, focusSession.timer.task)
     : undefined;
   const activeSubtaskTask = currentDraft.subtaskTarget
     ? locateTask(readySnapshot.tasks, currentDraft.subtaskTarget)
     : undefined;
+  const candidateRows = rankCandidates(
+    projection.leaves.map((row) => ({
+      key: candidateKey(date, readySnapshot.sha, row.task, row.locator),
+      priority: row.task.priority,
+      lineNumber: row.task.lineNumber,
+      done: row.task.done,
+      row,
+    })),
+    new Set(
+      Object.entries(snoozedByDate[date] ?? {})
+        .filter(([, record]) => isSnoozed(record, clockMs))
+        .map(([key]) => key),
+    ),
+  );
+  const selectedCandidateKey = candidateChoice[date] ?? null;
+  const selectedIndex = candidateRows.findIndex((row) => row.key === selectedCandidateKey);
+  const currentCandidate = selectedIndex >= 0 ? candidateRows[selectedIndex] : candidateRows[0];
+  const activeSnoozedKeys = new Set(
+    Object.entries(snoozedByDate[date] ?? {})
+      .filter(([, record]) => isSnoozed(record, clockMs))
+      .map(([key]) => key),
+  );
+
+  const nextActionState =
+    projection.status !== "ready"
+      ? {
+          kind: "unsafe" as const,
+          title: projection.status === "missing" ? "缺少当日日程" : projection.status === "ambiguous" ? "当日日程标题重复" : "日程结构需要核对",
+          reason:
+            projection.status === "missing"
+              ? "未找到唯一的「# 当日日程」章节，暂不显示可写清单。"
+              : projection.status === "ambiguous"
+                ? "发现多个「# 当日日程」章节，无法确定写入位置。"
+                : "任务与当日日程快照不一致或跨区，暂时只读。",
+        }
+      : focusSession && focusSession.timer.date === date
+        ? {
+            kind: "focus" as const,
+            title: focusSession.task.displayText || recoveredTask(focusSession.timer).displayText,
+            reason: "专注会话仍在进行，可回到原计时器继续。",
+          }
+        : currentCandidate
+          ? {
+              kind: "candidate" as const,
+              title: currentCandidate.row.task.displayText.replace(/🔄/g, "").trim(),
+              reason:
+                currentCandidate.key === candidateRows[0]?.key
+                  ? currentCandidate.row.task.priority && currentCandidate.row.task.priority !== "p2"
+                    ? `今天优先级 ${currentCandidate.row.task.priority.toUpperCase()} 的待办`
+                    : "按今天的清单顺序"
+                  : "你选择了另一件待办",
+              canSwap: candidateRows.length > 1,
+            }
+          : {
+              kind: "empty" as const,
+              title: "暂无可推荐的日记任务",
+              reason: "可以在「今天想完成」中新增任务，或先留点时间给自己。",
+            };
 
   return (
     <>
+    <NextActionCard
+      state={nextActionState}
+      disabled={busy}
+      onFocusLocate={() => setFocusTimerOpen(true)}
+      onStartFocus={() => {
+        if (currentCandidate) handleOpenFocusTimer(currentCandidate.row.task);
+      }}
+      onSwap={swapCandidate}
+      onSnooze={() => {
+        if (currentCandidate) snoozeCandidate(currentCandidate.key);
+      }}
+    />
     <Card className="farm-panel">
       <CardHeader className="pb-4 pt-1">
         <div className="flex items-center justify-between gap-4">
@@ -1242,7 +1354,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             </div>
             <div>
               <p className="farm-kicker mb-0.5">DAY PLAN</p>
-              <CardTitle className="farm-display text-xl font-semibold text-[var(--farm-ink)]">今日耕作</CardTitle>
+              <CardTitle className="farm-display text-xl font-semibold text-[var(--farm-ink)]">今天想完成</CardTitle>
             </div>
           </div>
           {totalCount > 0 && (
@@ -1272,16 +1384,23 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         {errorNotice}
 
         {/* Task list */}
-        {readySnapshot.tasks.length > 0 ? (
+        {projection.status !== "ready" && (
+          <p role="alert" className="farm-alert-error px-3 py-2 text-xs">
+            日程结构需要核对：只显示可读内容，任务写入已暂停。请在 Obsidian 检查「# 当日日程」标题与原文。
+          </p>
+        )}
+        {projection.status === "ready" && viewRows.length > 0 ? (
           <ul className="space-y-0.5 -mx-2">
-            {readySnapshot.tasks.map((task, i) => {
+            {viewRows.map(({task, originalIndex, locator}) => {
               const isSub = task.indentLevel > 0;
               const iconSize = isSub ? "w-5 h-5" : "w-6 h-6";
               const isRollover = task.displayText.includes("🔄");
               const cleanText = task.displayText.replace(/🔄/g, "").trim();
-              const childCount = getTaskSubtreeSize(readySnapshot.tasks, i) - 1;
+              const childCount = getTaskSubtreeSize(readySnapshot.tasks, originalIndex) - 1;
               const isFocusActive = activeFocusTask?.id === task.id;
               const isSubtaskTarget = activeSubtaskTask?.id === task.id;
+              const rowKey = candidateKey(date, readySnapshot.sha, task, locator);
+              const isSnoozedRow = activeSnoozedKeys.has(rowKey);
 
               return (
                 <li key={task.id}>
@@ -1292,7 +1411,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                     {/* Toggle and subtask actions are siblings to keep the HTML valid. */}
                     <div className="flex min-h-[3.5rem] w-full items-center rounded-xl transition-colors hover:bg-[var(--farm-green-soft)]/60">
                       <button
-                        onClick={() => handleToggle(i)}
+                        onClick={() => handleToggle(originalIndex)}
                         disabled={busy}
                         aria-label={task.done ? `标记「${task.displayText}」为未完成` : `标记「${task.displayText}」为已完成`}
                         className="flex min-h-[3.5rem] min-w-0 flex-1 touch-manipulation items-center gap-3 px-3 py-3 text-left disabled:opacity-50"
@@ -1379,7 +1498,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                           onClick={(e) => {
                             e.stopPropagation();
                             updateDraft(date, {
-                              subtaskTarget: createTaskLocator(task, readySnapshot.tasks),
+                              subtaskTarget: locator,
                               subText: "",
                             });
                             setDeleteConfirmFor(null);
@@ -1391,6 +1510,17 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                           title="添加子任务"
                         >
                           <CornerDownRight className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {isSnoozedRow && (
+                        <button
+                          type="button"
+                          onClick={() => unsnoozeCandidate(rowKey)}
+                          disabled={busy}
+                          className="mr-1 min-h-10 rounded-lg px-2 text-xs text-[var(--farm-green)] underline disabled:opacity-50"
+                        >
+                          取消暂缓
                         </button>
                       )}
 
@@ -1466,7 +1596,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
                                 disabled={busy}
                                 onClick={() => {
                                   updateDraft(date, {
-                                    subtaskTarget: createTaskLocator(task, readySnapshot.tasks),
+                                    subtaskTarget: locator,
                                     subText: "",
                                   });
                                   setDeleteConfirmFor(null);
@@ -1588,10 +1718,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             })}
           </ul>
         ) : (
-          <p className="py-6 text-center text-sm text-[var(--farm-muted)]">土地已经备好，写下第一件事吧。</p>
+          <p className="py-6 text-center text-sm text-[var(--farm-muted)]">清单上的事都完成了。</p>
         )}
 
         {/* Add top-level task */}
+        {projection.status === "ready" && (
         <div className="space-y-3 border-t border-[var(--farm-line)]/70 pt-4">
           <div className="flex items-center gap-3">
             <Input
@@ -1618,6 +1749,18 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
             disabled={busy}
           />
         </div>
+        )}
+        {projection.recentText && (
+          <details className="farm-recent-panel mt-4 border-t border-[var(--farm-line)]/70 pt-3">
+            <summary className="min-h-11 cursor-pointer text-sm font-semibold text-[var(--farm-ink)]">
+              近期计划
+            </summary>
+            <p className="mt-2 whitespace-pre-line text-sm text-[var(--farm-muted)]">
+              {projection.recentText}
+            </p>
+            <p className="mt-1 text-xs text-[var(--farm-muted)]">仅供回看，不计入今天的任务。</p>
+          </details>
+        )}
       </CardContent>
     </Card>
     {focusTimerModal}

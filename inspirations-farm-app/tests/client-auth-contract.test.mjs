@@ -30,5 +30,7 @@ test("attachments cache clears object URLs on auth loss and legacy PIN is remove
   const image = read("../src/components/proxied-image.tsx");
   assert.ok(!image.includes("new Map"));
   const layout = read("../src/app/layout.tsx");
-  assert.match(layout, /removeItem\("app_pin"\)/);
+  const boot = read("../src/lib/theme-boot.ts");
+  assert.match(layout, /buildThemeBootScript/);
+  assert.match(boot, /removeItem\("app_pin"\)/);
 });

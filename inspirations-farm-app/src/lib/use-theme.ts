@@ -1,6 +1,13 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  DEFAULT_THEME_HOURS,
+  isDarkMinute,
+  parseThemeHours,
+  THEME_HOURS_KEY,
+  type ThemeHours,
+} from "./theme-schedule";
 
 export type Theme = "light" | "dark" | "auto";
 export type ResolvedTheme = "light" | "dark";
@@ -22,9 +29,22 @@ function getStoredTheme(): Theme {
   }
 }
 
-export function getAutoTheme(): ResolvedTheme {
-  const hour = new Date().getHours();
-  return hour >= 18 || hour < 6 ? "dark" : "light";
+function getStoredThemeHours(): ThemeHours {
+  if (typeof window === "undefined") return { ...DEFAULT_THEME_HOURS };
+  try {
+    return parseThemeHours(window.localStorage.getItem(THEME_HOURS_KEY));
+  } catch {
+    return { ...DEFAULT_THEME_HOURS };
+  }
+}
+
+export function resolveAutoTheme(now: Date = new Date(), hours: ThemeHours = DEFAULT_THEME_HOURS): ResolvedTheme {
+  const minute = now.getHours() * 60 + now.getMinutes();
+  return isDarkMinute(minute, hours.start, hours.end) ? "dark" : "light";
+}
+
+export function getAutoTheme(now: Date = new Date()): ResolvedTheme {
+  return resolveAutoTheme(now, getStoredThemeHours());
 }
 
 function subscribe(onStoreChange: () => void) {
@@ -60,8 +80,29 @@ export function useTheme() {
     applyTheme(theme, autoTheme);
 
     if (theme !== "auto") return;
-    const interval = window.setInterval(() => setAutoTheme(getAutoTheme()), 60_000);
-    return () => window.clearInterval(interval);
+    const refresh = () => setAutoTheme(getAutoTheme());
+    let boundaryTimer: number | undefined;
+    const schedule = () => {
+      const now = new Date();
+      const nextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 20;
+      boundaryTimer = window.setTimeout(() => {
+        refresh();
+        schedule();
+      }, Math.max(1000, nextMinute));
+    };
+    refresh();
+    const interval = window.setInterval(refresh, 60_000);
+    schedule();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      if (interval) window.clearInterval(interval);
+      if (boundaryTimer) window.clearTimeout(boundaryTimer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, [theme, autoTheme]);
 
   function setTheme(newTheme: Theme) {
@@ -71,8 +112,13 @@ export function useTheme() {
       // The active page can still switch themes when storage is unavailable.
     }
     applyTheme(newTheme, getAutoTheme());
+    setAutoTheme(getAutoTheme());
     window.dispatchEvent(new Event(THEME_EVENT));
   }
 
-  return { theme, resolvedTheme, setTheme };
+  function setThemeHours(hours: ThemeHours) {
+    setAutoTheme(resolveAutoTheme(new Date(), hours));
+  }
+
+  return { theme, resolvedTheme, setTheme, setThemeHours };
 }

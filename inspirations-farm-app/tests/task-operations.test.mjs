@@ -232,7 +232,6 @@ for (const index of [0,2]) test(`拒绝修改区外任务 ${index}`,()=>{
 
 test("结构歧义拒绝任务写入，且保留已删除目标 no-op", () => {
   const duplicateHeading = '# 当日日程\n- [ ] 甲\n\n# 当日日程\n- [ ] 乙\n';
-  const tasks = parseTasks(duplicateHeading);
   assert.throws(
     () => plan("addTask", snap(duplicateHeading), base("addTask", { text: "新任务" }, { baseRevision: gitBlobOid(duplicateHeading) })),
     (e) => e instanceof OperationError && e.status === 409 && e.code === "DAILY_SECTION_INVALID",
