@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export type NextActionState =
+  | { kind: "stale-day"; title: string; reason: string; currentDate: string }
   | { kind: "focus"; title: string; reason: string; actionLabel?: string }
   | { kind: "candidate"; title: string; reason: string; canSwap: boolean }
   | { kind: "empty"; title: string; reason: string }
@@ -21,6 +22,7 @@ interface NextActionCardProps {
   onRetry?: () => void;
   onPreviousDay?: () => void;
   onFocusLocate?: () => void;
+  onSwitchDay?: () => void;
 }
 
 /**
@@ -37,6 +39,7 @@ export function NextActionCard({
   onRetry,
   onPreviousDay,
   onFocusLocate,
+  onSwitchDay,
 }: NextActionCardProps) {
   return (
     <Card className="farm-next-action" data-next-action-kind={state.kind}>
@@ -78,7 +81,9 @@ export function NextActionCard({
       <CardContent className="farm-next-action-body">
         <div className="farm-next-action-eyebrow">
           <span aria-hidden="true" className="farm-next-action-rule" />
-          {state.kind === "focus"
+          {state.kind === "stale-day"
+            ? "已进入新的一天"
+            : state.kind === "focus"
             ? "正在专注"
             : state.kind === "candidate"
               ? "现在可以做"
@@ -92,6 +97,16 @@ export function NextActionCard({
         <p className="farm-next-action-reason">{state.reason}</p>
 
         <div className="farm-next-action-tools">
+          {state.kind === "stale-day" && (
+            <Button
+              type="button"
+              className="farm-primary-button h-11 px-4"
+              onClick={onSwitchDay}
+              disabled={disabled}
+            >
+              切换到 {state.currentDate}
+            </Button>
+          )}
           {state.kind === "focus" && (
             <Button
               type="button"

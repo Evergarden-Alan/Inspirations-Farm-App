@@ -49,7 +49,9 @@ export function getAutoTheme(now: Date = new Date()): ResolvedTheme {
 
 function subscribe(onStoreChange: () => void) {
   function handleStorage(event: StorageEvent) {
-    if (event.key === STORAGE_KEY) onStoreChange();
+    if (event.key === STORAGE_KEY || event.key === THEME_HOURS_KEY || event.key === null) {
+      onStoreChange();
+    }
   }
 
   window.addEventListener("storage", handleStorage);
@@ -81,6 +83,9 @@ export function useTheme() {
 
     if (theme !== "auto") return;
     const refresh = () => setAutoTheme(getAutoTheme());
+    function handleStorage(event: StorageEvent) {
+      if (event.key === THEME_HOURS_KEY || event.key === null) refresh();
+    }
     let boundaryTimer: number | undefined;
     const schedule = () => {
       const now = new Date();
@@ -96,12 +101,14 @@ export function useTheme() {
     window.addEventListener("focus", refresh);
     window.addEventListener("visibilitychange", refresh);
     window.addEventListener("online", refresh);
+    window.addEventListener("storage", handleStorage);
     return () => {
       if (interval) window.clearInterval(interval);
       if (boundaryTimer) window.clearTimeout(boundaryTimer);
       window.removeEventListener("focus", refresh);
       window.removeEventListener("visibilitychange", refresh);
       window.removeEventListener("online", refresh);
+      window.removeEventListener("storage", handleStorage);
     };
   }, [theme, autoTheme]);
 

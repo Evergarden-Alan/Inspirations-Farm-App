@@ -255,6 +255,8 @@
 
 .farm-header {
   border-bottom: 1px solid color-mix(in srgb, var(--farm-line) 72%, transparent);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
   background: var(--farm-header);
   box-shadow: 0 1px 0 rgb(255 255 255 / 4%);
   backdrop-filter: blur(20px) saturate(125%);
@@ -406,8 +408,8 @@
 
 .farm-theme-option {
   display: grid;
-  width: 2rem;
-  height: 2rem;
+  width: 2.75rem;
+  height: 2.75rem;
   place-items: center;
   border-radius: 999px;
   color: var(--farm-muted);
@@ -586,10 +588,16 @@
 
 @media (max-width: 640px) {
   .farm-app::before { display: none; }
-  .farm-date-chip { width: 2.4rem; justify-content: center; padding: 0; }
+  .farm-date-chip { width: 2.75rem; height: 2.75rem; justify-content: center; padding: 0; }
   .farm-date-copy { display: none; }
-  .farm-theme-option { width: 1.9rem; height: 1.9rem; }
+  .farm-theme-option { width: 2.75rem; height: 2.75rem; }
+  .farm-header-capture { min-width: 2.75rem; min-height: 2.75rem; }
 }
+@media (max-width: 380px) {
+  .farm-brand-mark { display: none; }
+  .farm-header-capture-label { display: none; }
+}
+
 
 /* Markdown content uses explicit prose tokens so both themes remain legible. */
 .farm-prose {

@@ -163,7 +163,12 @@ function currentTimeMs(): number {
 }
 
 export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardProps = {}) {
-  const { viewDate: date, switchToDate } = useLogicalDay();
+  const {
+    viewDate: date,
+    currentLogicalDate,
+    switchToDate,
+    switchToCurrentDate,
+  } = useLogicalDay();
   const initialSnapshotForView = (() => {
     const matchesView =
       (initialDate === undefined || initialDate === date) &&
@@ -1342,7 +1347,14 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   );
 
   const nextActionState =
-    projection.status !== "ready"
+    currentLogicalDate !== date
+      ? {
+          kind: "stale-day" as const,
+          title: `${date} 的清单`,
+          reason: `当前仍显示 ${date}，不是当前逻辑日 ${currentLogicalDate}；切换后再生成下一步推荐。`,
+          currentDate: currentLogicalDate,
+        }
+      : projection.status !== "ready"
       ? {
           kind: "unsafe" as const,
           title: projection.status === "missing" ? "缺少当日日程" : projection.status === "ambiguous" ? "当日日程标题重复" : "日程结构需要核对",
@@ -1383,6 +1395,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       state={nextActionState}
       disabled={busy}
       onFocusLocate={() => setFocusTimerOpen(true)}
+      onSwitchDay={switchToCurrentDate}
       onStartFocus={() => {
         if (currentCandidate) {
           handleOpenFocusTimer(currentCandidate.row.task, {
