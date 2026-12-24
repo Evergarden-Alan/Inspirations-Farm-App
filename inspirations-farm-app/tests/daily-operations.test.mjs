@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { OPERATION_DEFINITIONS } from "../src/lib/operation-definitions.ts";
 import { gitBlobOid } from "../src/lib/github-graphql.ts";
-import { parseFrontmatter, parseTasks } from "../src/lib/markdown-utils.ts";
+import { createTaskLocator, parseFrontmatter, parseTasks } from "../src/lib/markdown-utils.ts";
 import { OperationError } from "../src/lib/write-contract.ts";
 
 const opId = "38a7ac32-800e-4ac3-b328-9610214c2565";
@@ -147,5 +147,87 @@ test("saveFocusSession applies durations and maps conflicts to 409", () => {
   assert.throws(
     () => plan("saveFocusSession", snap, { ...req, payload: { sessionId: "session-1", sessions: [{ task: locator, baseDurationSeconds: 30, additionalSeconds: 60 }] } }),
     (e) => e instanceof OperationError && e.status === 409,
+  );
+});
+
+
+test("pushIdeaToDaily assigns a unique task ID, preserves the wiki link, and archives on completion", () => {
+  const isoId = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const ideaPath = "Inspirations/2026-07-01-123456.md";
+  const idea = file(ideaPath, "---\ntype: inspiration\nstatus: active\n---\n# 新想法\n");
+  const daily = file("Journal/Daily/2026-07-01.md", dailyText());
+  const snap = snapshot([idea, daily]);
+  const pushReq = request({
+    kind: "pushIdeaToDaily",
+    targetId: "2026-07-01-123456",
+    baseRevision: gitBlobOid(daily.text),
+    payload: { ideaId: "2026-07-01-123456" },
+  });
+  const pushed = plan("pushIdeaToDaily", snap, pushReq);
+  const updated = Buffer.from(pushed.additions[0].contentsBase64, "base64").toString("utf8");
+  assert.ok(updated.includes("[[2026-07-01-123456|新想法]]"));
+  const task = parseTasks(updated).find((candidate) => candidate.sourceIdeaId === "2026-07-01-123456");
+  assert.ok(task);
+  assert.match(task.taskId, isoId);
+  assert.equal(pushed.result.taskId, task.taskId);
+  assert.ok(updated.includes(`^if-${task.taskId}`));
+
+  const updatedDaily = file("Journal/Daily/2026-07-01.md", updated);
+  assert.throws(
+    () => plan("pushIdeaToDaily", snapshot([idea, updatedDaily]), {
+      ...pushReq,
+      baseRevision: gitBlobOid(updated),
+    }),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "DUPLICATE_IDEA",
+  );
+
+  const locator = createTaskLocator(task, parseTasks(updated));
+  const done = plan("setTaskDone", snapshot([idea, updatedDaily]), request({
+    kind: "setTaskDone",
+    baseRevision: gitBlobOid(updated),
+    payload: { task: locator, done: true },
+  }));
+  const dailyAddition = done.additions.find((addition) => addition.path === "Journal/Daily/2026-07-01.md");
+  const ideaAddition = done.additions.find((addition) => addition.path === ideaPath);
+  assert.ok(dailyAddition);
+  assert.ok(ideaAddition);
+  const doneText = Buffer.from(dailyAddition.contentsBase64, "base64").toString("utf8");
+  assert.equal(parseTasks(doneText).find((candidate) => candidate.taskId === task.taskId)?.done, true);
+  assert.equal(parseFrontmatter(Buffer.from(ideaAddition.contentsBase64, "base64").toString("utf8")).status, "completed");
+  assert.deepEqual(done.result.archivedIdeaIds, ["2026-07-01-123456"]);
+});
+
+test("pushIdeaToDaily and updateDaily validate task block references and definitions", () => {
+  const ideaPath = "Inspirations/2026-07-01-123456.md";
+  const idea = file(ideaPath, "---\ntype: inspiration\nstatus: active\n---\n# 想法\n");
+  const refDaily = file(
+    "Journal/Daily/2026-07-01.md",
+    dailyText(`- [ ] 引用 [[2026-08-10#^if-22222222-2222-4222-8222-222222222222|原任务]] ^if-11111111-1111-4111-8111-111111111111`),
+  );
+  const pushed = plan("pushIdeaToDaily", snapshot([idea, refDaily]), request({
+    kind: "pushIdeaToDaily",
+    targetId: "2026-07-01-123456",
+    baseRevision: gitBlobOid(refDaily.text),
+    payload: { ideaId: "2026-07-01-123456" },
+  }));
+  assert.equal(pushed.additions.length, 1);
+
+  const invalid = dailyText("- [ ] 坏任务 ^if-not-a-uuid");
+  assert.throws(
+    () => plan("updateDaily", snapshot([file("Journal/Daily/2026-07-01.md", invalid)]), request({
+      kind: "updateDaily",
+      baseRevision: gitBlobOid(invalid),
+      payload: { content: invalid.replace("坏任务", "仍然坏") },
+    })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "INVALID_TASK_ID",
+  );
+  assert.throws(
+    () => plan("pushIdeaToDaily", snapshot([idea, file("Journal/Daily/2026-07-01.md", invalid)]), request({
+      kind: "pushIdeaToDaily",
+      targetId: "2026-07-01-123456",
+      baseRevision: gitBlobOid(invalid),
+      payload: { ideaId: "2026-07-01-123456" },
+    })),
+    (e) => e instanceof OperationError && e.status === 409 && e.code === "INVALID_TASK_ID",
   );
 });

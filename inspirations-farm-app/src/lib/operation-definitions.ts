@@ -256,15 +256,18 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
       const { body } = parseMarkdown(ideaFile.text);
       const title = extractTitle(body) || ideaId;
       const link = buildWikiLink(ideaId, title);
+      validateTaskContent(daily.content);
       if (daily.content.includes(`[[${ideaId}|`) || daily.content.includes(`[[${ideaId}]]`)) {
         throw new OperationError(409, "DUPLICATE_IDEA", "Inspiration is already in daily journal");
       }
-      const updated = insertIntoDailySection(daily.content, `- [ ] ${link}`);
+      const taskId = randomUUID();
+      const updated = insertIntoDailySection(daily.content, `- [ ] ${link} ^if-${taskId}`);
+      validateTaskContent(updated);
       return {
         summary: `Push idea ${ideaId} to ${date}`,
         additions: [textAddition(daily.path, updated)],
         deletions: [],
-        result: { path: daily.path, content: updated, sha: gitBlobOid(updated), date, ideaId },
+        result: { path: daily.path, content: updated, sha: gitBlobOid(updated), date, ideaId, taskId },
       };
     },
   },
@@ -291,6 +294,7 @@ export const OPERATION_DEFINITIONS: Partial<Record<OperationKind, OperationDefin
         throw new OperationError(409, "STALE_REVISION", "Target revision changed");
       }
       const content = requireDailyDocument(payloadObject(request).content);
+      validateTaskContent(content);
       const additions = content === file.text ? [] : [textAddition(path, content)];
       const oldIds = new Set(completedLinkedIdeaIds(file.text));
       const newIds = completedLinkedIdeaIds(content);
