@@ -45,6 +45,7 @@ import {
 } from "@/lib/focus-duration";
 import { FocusTimer } from "@/features/focus/focus-timer";
 import { toast } from "@/components/app-shell/toast";
+import type { DaySnapshot } from "@/lib/day-snapshot";
 
 interface DailyState {
   exists: boolean;
@@ -63,6 +64,7 @@ interface DailyDashboardProps {
     content?: string;
     tasks?: DailyTask[];
   };
+  initialSnapshot?: DaySnapshot;
 }
 
 interface FocusSession {
@@ -129,10 +131,25 @@ function getTaskSubtreeSize(tasks: DailyTask[], index: number): number {
   return size;
 }
 
-export function DailyDashboard({ initialDaily, initialDate }: DailyDashboardProps = {}) {
+export function DailyDashboard({ initialDaily, initialSnapshot, initialDate }: DailyDashboardProps = {}) {
   const { viewDate: date } = useLogicalDay();
   const initialMatchesView = initialDate === undefined || initialDate === date;
-  const usableInitialDaily = initialMatchesView ? initialDaily : undefined;
+  const compatibleInitialDaily = initialDaily ?? (
+    initialSnapshot?.date === date
+      ? initialSnapshot.status === "ready" && initialSnapshot.path && initialSnapshot.sha && initialSnapshot.content
+        ? {
+            exists: true,
+            path: initialSnapshot.path,
+            sha: initialSnapshot.sha,
+            content: initialSnapshot.content,
+            tasks: initialSnapshot.tasks,
+          }
+        : initialSnapshot.status === "missing"
+          ? { exists: false }
+          : undefined
+      : undefined
+  );
+  const usableInitialDaily = initialMatchesView ? compatibleInitialDaily : undefined;
   const [state, setState] = useState<DailyState | null>(() => {
     if (!usableInitialDaily) return null;
     return usableInitialDaily.exists

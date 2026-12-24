@@ -23,7 +23,7 @@ test("GET workspace loader never reads all inspirations or reconciles writes", (
   assert.ok(!loader.includes("getInspirations"));
   assert.ok(!loader.includes("syncCompletedIdeas"));
   assert.ok(!loader.includes("syncIdeasState"));
-  assert.match(loader, /getTodos\(\)/);
+  assert.match(loader, /getTodos\(date\)/);
 });
 
 test("data layer no longer exposes GET reconciliation helper", () => {

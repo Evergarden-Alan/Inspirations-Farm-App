@@ -9,7 +9,7 @@ test("logical day provider recalibrates on timer/visibility/online/focus and onl
   assert.match(source, /visibilitychange/);
   assert.match(source, /online/);
   assert.match(source, /switchToCurrentDate/);
-  assert.match(source, /setViewDate\(currentLogicalDate\)/);
+  assert.match(source, /switchToDate\(currentLogicalDate\)/);
   assert.ok(!/setViewDate\(getLogicalBeijingDateString\(/.test(source));
 });
 
