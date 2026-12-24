@@ -208,6 +208,13 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     }));
   }
 
+  function clearFocusSessionFor(sessionId: string) {
+    if (focusSessionRef.current?.timer.sessionId !== sessionId) return;
+    focusSessionRef.current = null;
+    setFocusSession(null);
+    setFocusTimerOpen(false);
+  }
+
   function clearTaskDraftAfterWrite(
     targetDate: string,
     submittedRaw: string,
@@ -266,6 +273,12 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     snapshotRef.current = next;
     snapshotEpochRef.current += 1;
     setSnapshot(next);
+    setDeleteConfirmFor(null);
+    setTaskMenuFor(null);
+    setDeletingTaskId(null);
+    if (next.status === "ready" || next.status === "missing") {
+      setErrorsByDate((prev) => (prev[next.date] ? { ...prev, [next.date]: null } : prev));
+    }
     if (isReadySnapshotFor(next, next.date)) setPreviousReadyDate(null);
   }, []);
 
@@ -332,7 +345,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       if (recoveryTimer) clearTimeout(recoveryTimer);
     };
 
-    const storage = readFocusTimerStorage(snapshot.status === "ready" ? snapshot.tasks : undefined);
+    const storage = readFocusTimerStorage(snapshot.status === "ready" ? snapshot.tasks : undefined, date);
     if (storage.kind === "empty") {
       schedule(() => setFocusRecovery((current) => (current ? null : current)));
       return cleanup;
@@ -409,6 +422,16 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         setPendingOperations((prev) =>
           prev.filter((candidate) => candidate.operationId !== record.operationId)
         );
+        if (record.kind === "saveFocusSession" && record.targetId) {
+          clearFocusTimerState(record.targetId);
+          broadcastFocusCleared(record.targetId);
+          clearFocusSessionFor(record.targetId);
+          setFocusRecovery((current) =>
+            current?.kind === "state" && current.state.sessionId === record.targetId
+              ? null
+              : current
+          );
+        }
         if (dateRef.current === requestDate) {
           await loadDay(requestDate);
         }
@@ -500,8 +523,6 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return;
       }
       if (!result.ok) {
-        if (dateRef.current !== requestDate) return;
-        if (snapshotEpochRef.current !== requestEpoch) return;
         setErrorForDate(requestDate, result.error ?? "Failed to create");
         return;
       }
@@ -520,7 +541,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       }
       await loadDay(requestDate);
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === requestDate) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(requestDate, "Network error");
       }
     } finally {
@@ -538,7 +559,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
     const originalTask = currentSnapshot.tasks[index];
     if (!originalTask) return;
-    const runningTask = focusSession
+    const runningTask = focusSession?.timer.date === requestDate
       ? locateTask(currentSnapshot.tasks, focusSession.timer.task)
       : undefined;
     if (runningTask?.id === originalTask.id) {
@@ -563,11 +584,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return;
       }
       if (!result.ok) {
-        if (dateRef.current !== requestDate) return;
-        if (snapshotEpochRef.current !== requestEpoch) return;
         const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
         setErrorForDate(requestDate, conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to update");
-        if (conflict) await loadDay(requestDate);
+        if (conflict && dateRef.current === requestDate && snapshotEpochRef.current === requestEpoch) {
+          await loadDay(requestDate);
+        }
         return;
       }
       if (dateRef.current !== requestDate) return;
@@ -585,7 +606,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         }
       }
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === requestDate) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(requestDate, "Network error");
       }
     } finally {
@@ -620,11 +641,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return;
       }
       if (!result.ok) {
-        if (dateRef.current !== requestDate) return;
-        if (snapshotEpochRef.current !== requestEpoch) return;
         const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
         setErrorForDate(requestDate, conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to add task");
-        if (conflict) await loadDay(requestDate);
+        if (conflict && dateRef.current === requestDate && snapshotEpochRef.current === requestEpoch) {
+          await loadDay(requestDate);
+        }
         return;
       }
       if (dateRef.current !== requestDate) return;
@@ -639,7 +660,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       const path = String(result.result?.path ?? latest.path);
       publishDaily(requestDate, content, sha, path);
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === requestDate) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(requestDate, "Network error");
       }
     } finally {
@@ -676,11 +697,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return;
       }
       if (!result.ok) {
-        if (dateRef.current !== requestDate) return;
-        if (snapshotEpochRef.current !== requestEpoch) return;
         const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
         setErrorForDate(requestDate, conflict ? "操作冲突，请刷新重试" : result.error ?? "Failed to add subtask");
-        if (conflict) await loadDay(requestDate);
+        if (conflict && dateRef.current === requestDate && snapshotEpochRef.current === requestEpoch) {
+          await loadDay(requestDate);
+        }
         return;
       }
       if (dateRef.current !== requestDate) return;
@@ -695,7 +716,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       const path = String(result.result?.path ?? latest.path);
       publishDaily(requestDate, content, sha, path);
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === requestDate) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(requestDate, "Network error");
       }
     } finally {
@@ -713,7 +734,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
     const tasks = currentSnapshot.tasks;
     const taskIndex = tasks.findIndex((candidate) => candidate.id === task.id);
-    const protectedLocators = focusSession
+    const protectedLocators = focusSession?.timer.date === requestDate
       ? [
           focusSession.timer.task,
           ...focusSession.timer.sessions.map((session) => session.taskLocator),
@@ -757,11 +778,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return;
       }
       if (!result.ok) {
-        if (dateRef.current !== requestDate) return;
-        if (snapshotEpochRef.current !== requestEpoch) return;
         const conflict = result.code === "STALE_REVISION" || result.code === "HEAD_CONFLICT";
         setErrorForDate(requestDate, conflict ? "操作冲突，请刷新重试" : result.error ?? "删除任务失败");
-        if (conflict) await loadDay(requestDate);
+        if (conflict && dateRef.current === requestDate && snapshotEpochRef.current === requestEpoch) {
+          await loadDay(requestDate);
+        }
         return;
       }
       if (dateRef.current !== requestDate) return;
@@ -779,9 +800,11 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         await loadDay(requestDate);
       }
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === requestDate) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(requestDate, "请求响应中断，正在同步最新任务状态");
-        await loadDay(requestDate);
+        if (dateRef.current === requestDate && snapshotEpochRef.current === requestEpoch) {
+          await loadDay(requestDate);
+        }
       }
     } finally {
       setDeletingTaskId(null);
@@ -805,7 +828,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     if (acting || isPendingForDate(date) || !isReadySnapshotFor(currentSnapshot, date)) return;
     setErrorForDate(date, null);
 
-    const storage = readFocusTimerStorage(currentSnapshot.tasks);
+    const storage = readFocusTimerStorage(currentSnapshot.tasks, date);
     if (storage.kind === "needs-resolution") {
       setFocusRecovery({ kind: "needs-resolution" });
       return;
@@ -886,6 +909,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
     if (saved) {
       clearFocusTimerState(finalized.sessionId);
       setFocusRecovery(null);
+      clearFocusSessionFor(finalized.sessionId);
     }
   }
 
@@ -906,6 +930,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       }
       clearFocusTimerState(focusRecovery.state.sessionId);
       broadcastFocusCleared(focusRecovery.state.sessionId);
+      clearFocusSessionFor(focusRecovery.state.sessionId);
     } else {
       clearFocusTimerState();
     }
@@ -933,9 +958,8 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
 
     try {
       let baseRevision: string;
-      let currentSnapshot: DaySnapshot | null = null;
       if (timer.date === dateRef.current) {
-        currentSnapshot = snapshotRef.current;
+        const currentSnapshot = snapshotRef.current;
         if (!isReadySnapshotFor(currentSnapshot, requestDate)) return false;
         baseRevision = currentSnapshot.sha;
       } else {
@@ -987,24 +1011,28 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
         return false;
       }
       if (timer.date === dateRef.current) {
-        if (snapshotEpochRef.current !== requestEpoch) return false;
         const latest = snapshotRef.current;
-        if (currentSnapshot && latest.sha !== baseRevision) return false;
         if (isReadySnapshotFor(latest, timer.date) && latest.sha === baseRevision) {
           const content = String(result.result?.content ?? latest.content);
           const sha = String(result.result?.sha ?? latest.sha);
           const path = String(result.result?.path ?? latest.path);
           publishDaily(timer.date, content, sha, path);
+        } else if (isReadySnapshotFor(latest, timer.date)) {
+          void loadDay(timer.date);
         }
       } else {
-        setFocusRecovery(null);
+        setFocusRecovery((current) =>
+          current?.kind === "state" && current.state.sessionId === timer.sessionId
+            ? null
+            : current
+        );
       }
       toast.success(`专注时长已保存 · ${formatSecondsToMdDuration(
         sessions.reduce((total, session) => total + session.elapsedSeconds, 0)
       )}`);
       return true;
     } catch (err) {
-      if (!(err instanceof AuthError) && dateRef.current === timer.date) {
+      if (!(err instanceof AuthError)) {
         setErrorForDate(timer.date, "计时结果保存失败，请重试");
       }
       return false;
@@ -1045,16 +1073,16 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
       )}
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {focusRecovery.kind === "state" && !isFocusOwner(focusRecovery.state, tabOwnerId) ? (
-          <button type="button" onClick={handleTakeOverRecoveredFocus} className="underline">接管计时</button>
+          <button type="button" onClick={handleTakeOverRecoveredFocus} disabled={acting} className="underline disabled:opacity-50">接管计时</button>
         ) : (
           <>
             {focusRecovery.kind === "state" && (
               <>
-                <button type="button" onClick={handleContinueRecoveredFocus} className="underline">继续原日期计时</button>
+                <button type="button" onClick={handleContinueRecoveredFocus} disabled={acting} className="underline disabled:opacity-50">继续原日期计时</button>
                 <button type="button" onClick={() => void handleSaveRecoveredFocus()} disabled={acting} className="underline disabled:opacity-50">保存到原日期</button>
               </>
             )}
-            <button type="button" onClick={handleDiscardRecoveredFocus} className="underline">丢弃</button>
+            <button type="button" onClick={handleDiscardRecoveredFocus} disabled={acting} className="underline disabled:opacity-50">丢弃</button>
           </>
         )}
       </div>
@@ -1150,13 +1178,26 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
           {focusRecoveryNotice}
           {pendingNotices}
           {errorNotice}
-          <Button
-            onClick={handleCreate}
-            disabled={busy}
-            className="farm-primary-button h-10 px-5"
-          >
-            {acting ? "创建中..." : "创建今日日程"}
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Button
+              onClick={handleCreate}
+              disabled={busy}
+              className="farm-primary-button h-10 px-5"
+            >
+              {acting ? "创建中..." : "创建今日日程"}
+            </Button>
+            {previousReadyDate && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => switchToDate(previousReadyDate)}
+                disabled={acting}
+                className="h-10 px-5"
+              >
+                返回 {previousReadyDate}
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
       {focusTimerModal}
@@ -1183,7 +1224,7 @@ export function DailyDashboard({ initialSnapshot, initialDate }: DailyDashboardP
   const readySnapshot = snapshot;
   const doneCount = readySnapshot.tasks.filter((t) => t.done).length;
   const totalCount = readySnapshot.tasks.length;
-  const activeFocusTask = focusSession
+  const activeFocusTask = focusSession && focusSession.timer.date === date
     ? locateTask(readySnapshot.tasks, focusSession.timer.task)
     : undefined;
   const activeSubtaskTask = currentDraft.subtaskTarget

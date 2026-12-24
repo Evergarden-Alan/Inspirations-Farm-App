@@ -34,9 +34,16 @@ test("daily dashboard keeps focus session across date changes and reads cross-da
   assert.ok(!daily.includes("recoveryCheckedRef"));
   assert.match(
     daily,
-    /readFocusTimerStorage\(snapshot\.status === "ready" \? snapshot\.tasks : undefined\)/,
+    /readFocusTimerStorage\(snapshot\.status === "ready" \? snapshot\.tasks : undefined, date\)/,
   );
   assert.match(daily, /expectedDailyPath\(date\)/);
   assert.match(daily, /responseToDaySnapshot\(timer\.date/);
   assert.match(daily, /targetDate: timer\.date/);
+  assert.match(daily, /focusSession\?\.timer\.date === requestDate/);
+  assert.match(daily, /focusSession && focusSession\.timer\.date === date/);
+  assert.match(daily, /clearFocusSessionFor/);
+  assert.match(
+    daily,
+    /setDeleteConfirmFor\(null\);[\s\S]*setTaskMenuFor\(null\);[\s\S]*setDeletingTaskId\(null\);/,
+  );
 });

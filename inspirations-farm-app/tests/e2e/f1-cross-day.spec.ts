@@ -26,6 +26,34 @@ async function getDaily(request: APIRequestContext, date: string) {
   return response.json();
 }
 
+async function addTaskToDay(request: APIRequestContext, date: string, taskText: string) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const daily = await getDaily(request, date);
+    const added = await request.post(`${ORIGIN}/api/operations`, {
+      headers: { Origin: ORIGIN },
+      data: {
+        operationId: randomUUID(),
+        kind: "addTask",
+        targetDate: date,
+        targetId: null,
+        baseRevision: daily.sha,
+        payload: { text: taskText, priority: "p2" },
+      },
+    });
+    if (added.status() === 200) {
+      for (let readAttempt = 0; readAttempt < 15; readAttempt += 1) {
+        const updated = await getDaily(request, date);
+        if (String(updated.content ?? "").includes(taskText)) return updated;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      throw new Error("addTask setup did not become readable");
+    }
+    if (added.status() !== 409) expect(added.status()).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error("addTask setup failed after retries");
+}
+
 async function seedTask(request: APIRequestContext, date: string, taskText: string) {
   await request.post(`${UPSTASH}/__reset`);
   const unlock = await request.post(`${ORIGIN}/api/auth/unlock`, {
@@ -34,7 +62,7 @@ async function seedTask(request: APIRequestContext, date: string, taskText: stri
   });
   expect(unlock.status()).toBe(200);
 
-  let daily = await getDaily(request, date);
+  const daily = await getDaily(request, date);
   if (!daily.exists) {
     const created = await request.post(`${ORIGIN}/api/operations`, {
       headers: { Origin: ORIGIN },
@@ -48,21 +76,8 @@ async function seedTask(request: APIRequestContext, date: string, taskText: stri
       },
     });
     expect(created.status()).toBe(200);
-    daily = await getDaily(request, date);
   }
-  const added = await request.post(`${ORIGIN}/api/operations`, {
-    headers: { Origin: ORIGIN },
-    data: {
-      operationId: randomUUID(),
-      kind: "addTask",
-      targetDate: date,
-      targetId: null,
-      baseRevision: daily.sha,
-      payload: { text: taskText, priority: "p2" },
-    },
-  });
-  expect(added.status()).toBe(200);
-  return getDaily(request, date);
+  return addTaskToDay(request, date, taskText);
 }
 
 function syntheticDaily(date: string, taskText: string) {
@@ -378,6 +393,14 @@ test("R1 待核对操作按日期归属且不覆盖当前新日快照", async ({
   await page.goto("/");
   await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
 
+  const oldDayDailyRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/daily" && url.searchParams.get("date") === today) {
+      oldDayDailyRequests.push(request.url());
+    }
+  });
+
   const nextSha = "b".repeat(40);
   const nextPayload = readyPayload(nextDay, nextTask, nextSha);
   await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
@@ -475,7 +498,7 @@ test("R1 待核对操作按日期归属且不覆盖当前新日快照", async ({
   expect(statusRequests.length).toBe(2);
   expect(new Set(statusRequests).size).toBe(1);
   expect(statusRequests[0]).toContain(opIdD);
-  expect(statusRequests.some((url) => url.includes(`date=${today}`))).toBe(false);
+  expect(oldDayDailyRequests).toEqual([]);
   expect(operationBodies.filter((body) => body.kind === "addTask").length).toBe(2);
 });
 
@@ -782,4 +805,542 @@ test("R1 旧日延迟写回不覆盖新日快照", async ({ page }) => {
   expect(operationBodies[0].kind).toBe("addTask");
   expect(operationBodies[0].targetDate).toBe(today);
   expect(operationBodies[0].baseRevision).toBe(seededDaily.sha);
+});
+
+test("R1 待核对的专注保存确认后清理对应会话", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const opId = randomUUID();
+
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dPayload),
+    })
+  );
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    if (body.kind === "saveFocusSession") {
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: false, state: "pending_verification", operationId: opId }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: body.operationId }),
+    });
+  });
+  const statusRequests: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusRequests.push(route.request().url());
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: opId, revision: "c".repeat(40) }),
+    });
+  });
+
+  await page.getByText(taskText, { exact: false }).first().hover();
+  await page.getByRole("button", { name: `为「${taskText}」开始计时` }).click();
+  await expect(page.getByRole("dialog")).toBeVisible({ timeout: 15_000 });
+  await page.clock.runFor(5_000);
+  await page.getByRole("button", { name: "结束专注并保存" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  await expect(page.getByText("保存失败，计时仍已保留，请检查网络后重试。")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("farm_focus_timer"))).not.toBeNull();
+
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  await notice
+    .getByRole("button", { name: "核对结果" })
+    .evaluate((element) => (element as HTMLElement).click());
+  await expect.poll(() => statusRequests.length).toBe(1);
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toHaveCount(0);
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  await expect(page.getByRole("button", { name: `为「${taskText}」开始计时` })).toBeVisible();
+});
+
+test("R1 旧日待核对专注确认不覆盖当前新日", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+  const ownerId = "f1-tab-owner";
+  const opId = randomUUID();
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(seededTask).toBeTruthy();
+  const locator = {
+    lineNumber: seededTask.lineNumber,
+    text: seededTask.text,
+    indent: seededTask.indent,
+    indentLevel: seededTask.indentLevel,
+    parentText: null,
+    parentOccurrence: null,
+    occurrence: 0,
+    siblingCount: 1,
+    taskId: seededTask.taskId,
+  };
+  const focusState = {
+    version: 3,
+    sessionId: randomUUID(),
+    ownerId,
+    date: today,
+    path: seededDaily.path,
+    task: locator,
+    targetMode: "task",
+    sessions: [{ taskLocator: locator, elapsedSeconds: 30, baseDurationSeconds: 0 }],
+    activeSessionIndex: 0,
+    segmentStartedAt: 0,
+    segmentElapsedSeconds: 0,
+    isPaused: true,
+  };
+  await page.addInitScript(
+    ({ ownerId: seedOwnerId, focusState: seedFocusState }) => {
+      sessionStorage.setItem("farm_focus_tab_id", seedOwnerId);
+      localStorage.setItem("farm_focus_timer", JSON.stringify(seedFocusState));
+    },
+    { ownerId, focusState }
+  );
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  const nextPayload = readyPayload(nextDay, nextTask, "b".repeat(40));
+  const todayRequests: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    if (date === today) {
+      todayRequests.push(date);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dPayload),
+      });
+    }
+    if (date === nextDay) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(nextPayload),
+      });
+    }
+    return route.continue();
+  });
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    if (body.kind === "saveFocusSession") {
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: false, state: "pending_verification", operationId: opId }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: body.operationId }),
+    });
+  });
+  await page.route(/\/api\/operations\/[^/]+$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: opId, revision: "c".repeat(40) }),
+    })
+  );
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("dialog")).toBeVisible({ timeout: 15_000 });
+  await page.clock.runFor(40_000);
+  await page.getByRole("button", { name: "结束专注并保存" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+  await expect(page.getByText("保存失败，计时仍已保留，请检查网络后重试。")).toBeVisible();
+
+  const switchButton = page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` });
+  await expect(switchButton).toBeVisible();
+  await switchButton.evaluate((element) => (element as HTMLElement).click());
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  const notice = page
+    .getByRole("alert")
+    .filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  await notice
+    .getByRole("button", { name: "核对结果" })
+    .evaluate((element) => (element as HTMLElement).click());
+  await expect(
+    page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` })
+  ).toHaveCount(0);
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  await expect(page.getByText(nextTask, { exact: false }).first()).toBeVisible();
+  await expect(page.locator("main").getByText(taskText, { exact: false })).toHaveCount(0);
+  expect(todayRequests).toEqual([]);
+});
+
+test("R1 切到空白新日时提供返回原日", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+
+  await page.goto("/");
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dPayload),
+    })
+  );
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, exists: false }),
+    })
+  );
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText("今天还是一张白纸")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(taskText, { exact: false })).toHaveCount(0);
+
+  const returnButton = page.getByRole("button", { name: new RegExp(`返回.*${today}`) });
+  await expect(returnButton).toBeVisible();
+  await returnButton.click();
+  await expect(page.getByText(taskText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+});
+
+test("R1 保存途中同日快照更新不误报失败", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const ownerId = "f1-tab-owner";
+
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(seededTask).toBeTruthy();
+  const locator = {
+    lineNumber: seededTask.lineNumber,
+    text: seededTask.text,
+    indent: seededTask.indent,
+    indentLevel: seededTask.indentLevel,
+    parentText: null,
+    parentOccurrence: null,
+    occurrence: 0,
+    siblingCount: 1,
+    taskId: seededTask.taskId,
+  };
+  const focusState = {
+    version: 3,
+    sessionId: randomUUID(),
+    ownerId,
+    date: today,
+    path: seededDaily.path,
+    task: locator,
+    targetMode: "task",
+    sessions: [{ taskLocator: locator, elapsedSeconds: 45, baseDurationSeconds: 0 }],
+    activeSessionIndex: 0,
+    segmentStartedAt: 0,
+    segmentElapsedSeconds: 0,
+    isPaused: true,
+  };
+  await page.addInitScript(
+    ({ ownerId: seedOwnerId, focusState: seedFocusState }) => {
+      sessionStorage.setItem("farm_focus_tab_id", seedOwnerId);
+      localStorage.setItem("farm_focus_timer", JSON.stringify(seedFocusState));
+    },
+    { ownerId, focusState }
+  );
+
+  const dPayload = {
+    ok: true,
+    exists: true,
+    path: seededDaily.path,
+    sha: seededDaily.sha,
+    content: seededDaily.content,
+    tasks: seededDaily.tasks,
+  };
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dPayload),
+    })
+  );
+
+  let releaseSave: (() => void) | undefined;
+  const releasePromise = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    await releasePromise;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: "committed",
+        operationId: body.operationId,
+        result: {
+          path: seededDaily.path,
+          content: seededDaily.content,
+          sha: "a".repeat(40),
+          sessionId: (body.payload as { sessionId: string }).sessionId,
+        },
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByRole("dialog")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "结束专注并保存" }).click();
+  await expect.poll(() => operationBodies.length).toBe(1);
+
+  await page.evaluate(
+    ({ date, path, sha, content }) => {
+      window.dispatchEvent(
+        new CustomEvent("daily:updated", {
+          detail: { sourceId: "other-tab", date, path, sha, content },
+        })
+      );
+    },
+    {
+      date: today,
+      path: seededDaily.path,
+      sha: "d".repeat(40),
+      content: `${seededDaily.content}\n`,
+    }
+  );
+  await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible();
+
+  releaseSave?.();
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  await expect(page.getByText("保存失败，计时仍已保留，请检查网络后重试。")).toHaveCount(0);
+  expect(operationBodies[0].kind).toBe("saveFocusSession");
+  expect(operationBodies[0].targetDate).toBe(today);
+  expect(operationBodies[0].baseRevision).toBe(seededDaily.sha);
+  await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible();
+});
+
+test("R1 冲突重载后旧删除确认不绑定到其他任务", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const taskA = `shift-A-${suffix}`;
+  const taskB = `shift-B-${suffix}`;
+  const taskC = `shift-C-${suffix}`;
+
+  await seedTask(page.request, today, taskA);
+  let daily = await getDaily(page.request, today);
+  for (const text of [taskB, taskC]) {
+    daily = await addTaskToDay(page.request, today, text);
+  }
+  const taskBIndex = daily.tasks.findIndex((task: { displayText: string }) =>
+    task.displayText.includes(taskB)
+  );
+  expect(taskBIndex).toBeGreaterThanOrEqual(0);
+
+  await page.goto("/");
+  await expect(page.getByText(taskB, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await page.getByText(taskB, { exact: false }).first().hover();
+  await page.getByRole("button", { name: `删除「${taskB}」` }).click();
+  await expect(page.locator('[id^="delete-task-"]')).toHaveCount(1);
+
+  const reloadTexts = [taskB];
+  while (reloadTexts.length <= taskBIndex) {
+    reloadTexts.push(`reload-${reloadTexts.length}-${suffix}`);
+  }
+  const reloadContent = `---\ndate: ${today}\n---\n# 当日日程\n\n${reloadTexts
+    .map((text) => `- [ ] ${text} ^if-${randomUUID()}`)
+    .join("\n")}\n`;
+  await page.route(new RegExp(`/api/daily\\?date=${today}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        exists: true,
+        path: `Journal/Daily/${today}.md`,
+        sha: "3".repeat(40),
+        content: reloadContent,
+      }),
+    })
+  );
+  await page.route(/\/api\/operations$/, (route) =>
+    route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, code: "STALE_REVISION", error: "stale" }),
+    })
+  );
+
+  await page.getByRole("button", { name: `标记「${taskA}」为已完成` }).click();
+  await expect(page.getByText(taskA, { exact: false })).toHaveCount(0);
+  await expect(page.locator('[id^="delete-task-"]')).toHaveCount(0);
+  await expect(page.getByText("操作冲突，请刷新重试")).toHaveCount(0);
+});
+
+test("R1 旧日恢复提示可直接丢弃且不打开计时器", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const taskText = `actual-D-${suffix}`;
+  const nextTask = `actual-D1-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  const seededDaily = await seedTask(page.request, today, taskText);
+  const seededTask = seededDaily.tasks.find((task: { displayText: string }) =>
+    task.displayText.includes(taskText)
+  );
+  expect(seededTask).toBeTruthy();
+
+  await page.goto("/");
+  await expect(page.locator("main").getByText(taskText, { exact: false }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.clock.runFor(1_000);
+  await page.evaluate(
+    ({ task, path, date }) => {
+      const ownerId = sessionStorage.getItem("farm_focus_tab_id") ?? "f1-tab-owner";
+      const locator = {
+        lineNumber: task.lineNumber,
+        text: task.text,
+        indent: task.indent,
+        indentLevel: task.indentLevel,
+        parentText: null,
+        parentOccurrence: null,
+        occurrence: 0,
+        siblingCount: 1,
+        taskId: task.taskId,
+      };
+      localStorage.setItem(
+        "farm_focus_timer",
+        JSON.stringify({
+          version: 3,
+          sessionId: crypto.randomUUID(),
+          ownerId,
+          date,
+          path,
+          task: locator,
+          targetMode: "task",
+          sessions: [{ taskLocator: locator, elapsedSeconds: 20, baseDurationSeconds: 0 }],
+          activeSessionIndex: 0,
+          segmentStartedAt: 0,
+          segmentElapsedSeconds: 0,
+          isPaused: true,
+        })
+      );
+    },
+    { task: seededTask, path: seededDaily.path, date: today }
+  );
+
+  const nextPayload = readyPayload(nextDay, nextTask, "e".repeat(40));
+  await page.route(new RegExp(`/api/daily\\?date=${nextDay}$`), (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(nextPayload),
+    })
+  );
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.locator("main").getByText(nextTask, { exact: false }).first()).toBeVisible({
+    timeout: 15_000,
+  });
+  const banner = page.getByRole("alert").filter({ hasText: `发现 ${today} 未保存的专注记录` });
+  await expect(banner).toBeVisible();
+  await banner.getByRole("button", { name: "丢弃" }).click();
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem("farm_focus_timer")))
+    .toBeNull();
+  await expect(
+    page.getByRole("alert").filter({ hasText: `发现 ${today} 未保存的专注记录` })
+  ).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("main").getByText(nextTask, { exact: false }).first()).toBeVisible();
 });

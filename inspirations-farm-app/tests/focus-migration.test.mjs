@@ -128,3 +128,52 @@ test("v3 cross-day focus record survives reads without tasks and clears only its
     else globalThis.localStorage = previousStorage;
   }
 });
+
+test("legacy focus migration only runs with tasks for the stored date", () => {
+  const store = new Map();
+  const previousWindow = globalThis.window;
+  const previousStorage = globalThis.localStorage;
+  globalThis.window = {};
+  globalThis.localStorage = {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  try {
+    const tasks = parseTasks(content);
+    const v2 = {
+      version: 2,
+      sessionId: "legacy-cross-day",
+      date: "2026-07-01",
+      path: "Journal/Daily/2026-07-01.md",
+      task: { lineNumber: 0, text: "任务 A", indent: "", parentText: null },
+      targetMode: "task",
+      sessions: [
+        {
+          taskLocator: { lineNumber: 0, text: "任务 A", indent: "", parentText: null },
+          elapsedSeconds: 12,
+          baseDurationSeconds: 0,
+        },
+      ],
+      activeSessionIndex: 0,
+      segmentStartedAt: 1000,
+      segmentElapsedSeconds: 0,
+      isPaused: true,
+    };
+    globalThis.localStorage.setItem("farm_focus_timer", JSON.stringify(v2));
+    const wrongDay = readFocusTimerStorage(tasks, "2026-07-02");
+    assert.equal(wrongDay.kind, "needs-resolution");
+    assert.equal(JSON.parse(store.get("farm_focus_timer")).version, 2);
+    const sameDay = readFocusTimerStorage(tasks, "2026-07-01");
+    assert.equal(sameDay.kind, "ok");
+    if (sameDay.kind === "ok") {
+      assert.equal(sameDay.state.date, "2026-07-01");
+      assert.equal(sameDay.state.task.taskId, id);
+    }
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
+});

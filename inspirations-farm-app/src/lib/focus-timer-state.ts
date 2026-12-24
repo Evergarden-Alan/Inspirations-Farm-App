@@ -359,7 +359,10 @@ export type FocusTimerReadResult =
   | { kind: "ok"; state: FocusTimerState; migrated?: boolean }
   | { kind: "needs-resolution"; raw: unknown; reason: string };
 
-export function readFocusTimerStorage(tasks?: DailyTask[]): FocusTimerReadResult {
+export function readFocusTimerStorage(
+  tasks?: DailyTask[],
+  expectedDate?: string
+): FocusTimerReadResult {
   if (typeof window === "undefined") return { kind: "empty" };
   let text: string | null;
   try {
@@ -375,7 +378,11 @@ export function readFocusTimerStorage(tasks?: DailyTask[]): FocusTimerReadResult
     return { kind: "needs-resolution", raw: text, reason: "invalid" };
   }
   if (isFocusTimerStateV3(raw)) return { kind: "ok", state: raw };
-  if (tasks) {
+  const legacyDate =
+    raw && typeof raw === "object" && typeof (raw as { date?: unknown }).date === "string"
+      ? (raw as { date: string }).date
+      : null;
+  if (tasks && (expectedDate === undefined || legacyDate === expectedDate)) {
     const migrated = migrateFocusTimerState(raw, tasks);
     if (migrated) {
       saveFocusTimerState(migrated);
