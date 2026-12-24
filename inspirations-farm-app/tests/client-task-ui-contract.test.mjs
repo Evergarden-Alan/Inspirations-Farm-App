@@ -62,8 +62,11 @@ test("jottings cancels old-date fetches and guards mutation responses", () => {
   const jottings = read("../src/features/jottings/jottings-card.tsx");
   assert.ok(!jottings.includes("useState(() => loadDateDraft"));
   assert.match(jottings, /dateRef/);
-  assert.match(jottings, /if \(dateRef\.current !== requestDate\) return/);
+  assert.match(jottings, /dateRef\.current (?:!==|===) (?:requestDate|targetDate)/);
   assert.match(jottings, /gateRef\.current\.cancel\(\)/);
+  assert.match(jottings, /usePendingOperations/);
+  assert.match(jottings, /operationId: operation\.operationId/);
+  assert.match(jottings, /getOperationStatus/);
 });
 
 test("new focus timers use the current tab owner and recovery clears broadcast", () => {

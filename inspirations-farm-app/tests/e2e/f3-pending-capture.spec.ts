@@ -1,0 +1,368 @@
+import { randomUUID } from "node:crypto";
+import { test, expect, type APIRequestContext } from "@playwright/test";
+
+const ORIGIN = "http://localhost:3100";
+const UPSTASH = "http://127.0.0.1:3101";
+
+function logicalDate(now: Date): string {
+  const shifted = new Date(now.getTime() - 4 * 3600 * 1000);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(shifted);
+}
+
+function addDays(date: string, days: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month - 1, day + days));
+  return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")}`;
+}
+
+async function login(request: APIRequestContext) {
+  await request.post(`${UPSTASH}/__reset`);
+  const unlock = await request.post(`${ORIGIN}/api/auth/unlock`, {
+    headers: { Origin: ORIGIN },
+    data: { pin: "1234" },
+  });
+  expect(unlock.status()).toBe(200);
+}
+
+function dailyNotesPayload(date: string, notes: Array<{ time: string; text: string }>, sha = "a".repeat(40)) {
+  return {
+    ok: true,
+    exists: true,
+    path: `Journal/Daily/${date}.md`,
+    sha,
+    content: "",
+    notes: notes.map((note) => ({ ...note, lineNumber: 0, endLine: 0 })),
+  };
+}
+
+test("R3 杂记待核对绑定原 ID 与草稿，确认后刷新原日期", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const draft = `pending-note-${suffix}`;
+  const savedNote = `saved-note-${suffix}`;
+  const initialNote = `initial-note-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  await login(page.request);
+
+  let dailyPayload = dailyNotesPayload(today, [{ time: "09:00", text: initialNote }]);
+  const dailyFetches: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    dailyFetches.push(date);
+    if (date === today) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dailyPayload),
+      });
+    }
+    return route.continue();
+  });
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        state: "pending_verification",
+        operationId: body.operationId,
+      }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const attempt = statusUrls.length;
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        state: attempt === 1 ? "pending_verification" : "committed",
+        operationId,
+        revision: attempt === 1 ? null : "b".repeat(40),
+      }),
+    });
+  });
+
+  await page.goto("/jottings");
+  const textarea = page.getByPlaceholder(/记一笔杂记/);
+  await expect(textarea).toBeVisible({ timeout: 15_000 });
+  await textarea.fill(draft);
+
+  await textarea.press("Enter");
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  await expect(textarea).toHaveValue(draft);
+  await expect(textarea).toBeDisabled();
+  expect(operationBodies[0].kind).toBe("addNote");
+  expect(operationBodies[0].targetDate).toBe(today);
+  expect(operationBodies[0].operationId).toBeTruthy();
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+
+  await textarea.evaluate((element) => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(page.getByText("结果仍未确认，请稍后重新核对")).toBeVisible();
+  await expect(notice).toBeVisible();
+  expect(operationBodies.length).toBe(1);
+
+  dailyPayload = dailyNotesPayload(today, [
+    { time: "09:00", text: initialNote },
+    { time: "10:00", text: savedNote },
+  ]);
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(2);
+  await expect(notice).toHaveCount(0);
+  await expect(textarea).toHaveValue("");
+  await expect(page.getByText(savedNote, { exact: false })).toBeVisible({ timeout: 15_000 });
+  expect(statusUrls[0]).toBe(statusUrls[1]);
+  expect(statusUrls[0]).toContain(String(operationBodies[0].operationId));
+  expect(dailyFetches.filter((date) => date === today).length).toBeGreaterThanOrEqual(2);
+});
+
+test("R3 杂记断连保留原 ID 与草稿且不自动重发", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const draft = `offline-note-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  await login(page.request);
+
+  await page.route(/\/api\/daily\?date=/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dailyNotesPayload(today, [])),
+    })
+  );
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    operationBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    return route.abort("failed");
+  });
+  await page.route(/\/api\/operations\/[^/]+$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId: "x", revision: "c".repeat(40) }),
+    })
+  );
+
+  await page.goto("/jottings");
+  const textarea = page.getByPlaceholder(/记一笔杂记/);
+  await expect(textarea).toBeVisible({ timeout: 15_000 });
+  await textarea.fill(draft);
+  await textarea.press("Enter");
+  await expect.poll(() => operationBodies.length).toBe(1);
+
+  const notice = page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  await expect(textarea).toHaveValue(draft);
+  expect(operationBodies[0].operationId).toBeTruthy();
+  expect(await notice.getAttribute("data-operation-id")).toBe(operationBodies[0].operationId);
+
+  await textarea.evaluate((element) => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+});
+
+test("R3 杂记待核对跨日保留原日期且不覆盖新日草稿", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const nextDay = addDays(today, 1);
+  const suffix = randomUUID().slice(0, 8);
+  const draftD = `draft-D-${suffix}`;
+  const draftD1 = `draft-D1-${suffix}`;
+  const noteD = `note-D-${suffix}`;
+  const noteD1 = `note-D1-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${nextDay}T03:59:35+08:00`) });
+  await login(page.request);
+
+  const dailyFetches: string[] = [];
+  await page.route(/\/api\/daily\?date=/, (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? "";
+    dailyFetches.push(date);
+    if (date === today) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dailyNotesPayload(today, [{ time: "09:00", text: noteD }])),
+      });
+    }
+    if (date === nextDay) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(dailyNotesPayload(nextDay, [{ time: "09:00", text: noteD1 }], "e".repeat(40))),
+      });
+    }
+    return route.continue();
+  });
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: body.operationId }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "f".repeat(40) }),
+    });
+  });
+
+  await page.goto("/jottings");
+  const textarea = page.getByPlaceholder(/记一笔杂记/);
+  await expect(textarea).toBeVisible({ timeout: 15_000 });
+  await textarea.fill(draftD);
+  await textarea.press("Enter");
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+
+  await page.clock.runFor(40_000);
+  await page
+    .getByRole("status")
+    .getByRole("button", { name: `切换到 ${nextDay}` })
+    .click();
+  await expect(page.getByText(noteD1, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(notice).toBeVisible();
+  await expect(textarea).toHaveValue("");
+  await textarea.fill(draftD1);
+  expect(
+    await page.evaluate((date) => localStorage.getItem(`farm_draft:jottings-note:${date}`), today)
+  ).toBe(draftD);
+
+  const fetchesBeforeVerify = dailyFetches.filter((date) => date === today).length;
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByText(noteD1, { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(noteD, { exact: false })).toHaveCount(0);
+  await expect(textarea).toHaveValue(draftD1);
+  expect(
+    await page.evaluate((date) => localStorage.getItem(`farm_draft:jottings-note:${date}`), today)
+  ).toBeNull();
+  expect(dailyFetches.filter((date) => date === today).length).toBe(fetchesBeforeVerify);
+});
+
+test("R3 图片附加待核对保留目标且不重复上传", async ({ page }) => {
+  test.setTimeout(120_000);
+  const today = logicalDate(new Date());
+  const suffix = randomUUID().slice(0, 8);
+  const noteText = `image-note-${suffix}`;
+  const savedNote = `image-saved-${suffix}`;
+
+  await page.clock.install({ time: new Date(`${today}T10:00:00+08:00`) });
+  await login(page.request);
+
+  let dailyPayload = dailyNotesPayload(today, [{ time: "09:00", text: noteText }]);
+  await page.route(/\/api\/daily\?date=/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(dailyPayload),
+    })
+  );
+
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    operationBodies.push(body);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: false,
+        state: "pending_verification",
+        operationId: body.operationId,
+      }),
+    });
+  });
+  const statusUrls: string[] = [];
+  await page.route(/\/api\/operations\/[^/]+$/, (route) => {
+    statusUrls.push(route.request().url());
+    const operationId = statusUrls[statusUrls.length - 1].split("/").pop() ?? "";
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, state: "committed", operationId, revision: "d".repeat(40) }),
+    });
+  });
+
+  await page.goto("/jottings");
+  await expect(page.getByText(noteText, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+  const attachButton = page.getByRole("button", { name: "给这条杂记附加图片" });
+  const chooserPromise = page.waitForEvent("filechooser");
+  await attachButton.click();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: "tiny.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n0kAAAAASUVORK5CYII=",
+      "base64"
+    ),
+  });
+
+  await expect.poll(() => operationBodies.length).toBe(1);
+  const notice = page.getByRole("alert").filter({ hasText: `原日期 ${today} 结果待确认` });
+  await expect(notice).toBeVisible();
+  const noticeId = await notice.getAttribute("data-operation-id");
+  expect(operationBodies[0].kind).toBe("attachImage");
+  expect(operationBodies[0].operationId).toBe(noticeId);
+  expect(operationBodies[0].targetDate).toBe(today);
+  const pendingAttachButton = page.getByRole("button", {
+    name: "结果待核对，暂不能重复附加图片",
+  });
+  await expect(pendingAttachButton).toBeDisabled();
+  await pendingAttachButton.evaluate((element) => (element as HTMLElement).click());
+  await page.waitForTimeout(100);
+  expect(operationBodies.length).toBe(1);
+
+  dailyPayload = dailyNotesPayload(today, [
+    { time: "09:00", text: `${noteText} ![](attachments/tiny.png)` },
+    { time: "10:00", text: savedNote },
+  ]);
+  await notice.getByRole("button", { name: "核对结果" }).click();
+  await expect.poll(() => statusUrls.length).toBe(1);
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByText(savedNote, { exact: false })).toBeVisible({ timeout: 15_000 });
+  expect(operationBodies.length).toBe(1);
+});
