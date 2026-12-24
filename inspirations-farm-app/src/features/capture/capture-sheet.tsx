@@ -10,6 +10,7 @@ import { PriorityPicker } from "@/components/priority-picker";
 import { PendingOperationNotice } from "@/components/pending-operation-notice";
 import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
 import { useTextCapture } from "@/features/capture/use-text-capture";
+import { useModalFocus } from "@/lib/modal-focus";
 
 export function CaptureSheet() {
   const {
@@ -44,24 +45,21 @@ export function CaptureSheet() {
   const pendingRecord = myPending ?? null;
   const { viewDate, switchToDate } = useLogicalDay();
 
+  useModalFocus(open, sheetRef, fieldRef, requestClose);
+
   useEffect(() => {
     if (!open) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const timer = window.setTimeout(() => fieldRef.current?.focus(), 0);
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        requestClose();
-      }
+    function onOtherModal(event: Event) {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && detail !== "capture") requestClose();
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    window.addEventListener("farm:modal-open", onOtherModal);
+    return () => window.removeEventListener("farm:modal-open", onOtherModal);
   }, [open, requestClose]);
+
+  useEffect(() => {
+    if (open) window.dispatchEvent(new CustomEvent("farm:modal-open", { detail: "capture" }));
+  }, [open]);
 
   function handleSubmitKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;

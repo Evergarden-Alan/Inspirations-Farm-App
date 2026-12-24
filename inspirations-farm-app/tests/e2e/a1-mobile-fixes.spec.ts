@@ -163,15 +163,19 @@ test.describe("M02 快速捕获不遮挡任务操作", () => {
         const priorities = tasks.map((_, index) => (index === 0 ? "p1" : "p2"));
         const payload = await installDaily(page, today, tasks, priorities);
         const operationBodies: Array<Record<string, unknown>> = [];
+        const createdIds: string[] = [];
         await page.route(/\/api\/operations$/, (route) => {
           if (route.request().method() !== "POST") return route.continue();
           const body = route.request().postDataJSON() as Record<string, unknown>;
           operationBodies.push(body);
           const text = (body.payload as { text?: string }).text ?? "";
-          const updated = payload.content.replace(
-            "## 今日杂记\n",
-            `- [ ] ${text} ^if-${randomUUID()}\n\n## 今日杂记\n`
-          );
+          const taskId = randomUUID();
+          createdIds.push(taskId);
+          const line = `- [ ] ${text} ^if-${taskId}`;
+          const marker = "# 当日日程\n\n";
+          const at = payload.content.indexOf(marker);
+          if (at < 0) throw new Error("missing schedule marker");
+          const updated = payload.content.slice(0, at + marker.length) + line + "\n" + payload.content.slice(at + marker.length);
           return route.fulfill({
             status: 200,
             contentType: "application/json",
@@ -183,7 +187,7 @@ test.describe("M02 快速捕获不遮挡任务操作", () => {
                 path: payload.path,
                 content: updated,
                 sha: "b".repeat(40),
-                taskId: randomUUID(),
+                taskId,
               },
             }),
           });
@@ -236,6 +240,9 @@ test.describe("M02 快速捕获不遮挡任务操作", () => {
         await expect.poll(() => operationBodies.length).toBe(1);
         expect(operationBodies[0].kind).toBe("addTask");
         expect(operationBodies[0].targetDate).toBe(today);
+        await expect(page.getByText(`新增 ${count}-${scroll}`, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByText(`0 / ${count + 1}`)).toBeVisible();
+        expect(createdIds).toHaveLength(1);
         await page.mouse.click(capturePoint.x, capturePoint.y);
         await expect(page.getByRole("dialog", { name: "记一笔" })).toBeVisible();
         expect(operationBodies.length).toBe(1);
@@ -539,4 +546,57 @@ test("M01/M02 修复后代表截图", async ({ page }) => {
   await page.screenshot({ path: `${outDir}/a1-mobile-fixes-desktop-light.png`, fullPage: false });
   await page.getByRole("button", { name: "暗色模式" }).click();
   await page.screenshot({ path: `${outDir}/a1-mobile-fixes-desktop-dark.png`, fullPage: false });
+});
+
+test.describe("U1 弹层焦点与互斥", () => {
+  test("U1 外观与捕获互斥，Tab 循环且关闭回焦", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.clock.install({ time: new Date("2026-12-24T10:00:00+08:00") });
+    await login(page.request);
+    const payload = await installDaily(page, "2026-12-24", []);
+    await page.goto("/");
+    await page.waitForTimeout(200);
+    await page.evaluate((detail) => {
+      window.dispatchEvent(new CustomEvent("daily:updated", { detail }));
+    }, { sourceId: "u1", date: "2026-12-24", path: payload.path, sha: payload.sha, content: payload.content });
+
+    const trigger = page.getByRole("button", { name: /外观与定时切换/ });
+    await trigger.click();
+    const appearance = page.getByRole("dialog", { name: "外观与定时切换" });
+    await expect(appearance).toBeVisible();
+    // background controls are inert while appearance is open
+    const captureBehind = page.getByRole("button", { name: "记一笔", exact: true }).first();
+    await expect(page.locator(".farm-header")).toHaveAttribute("inert", "");
+    // Shift+Tab stays inside the dialog
+    for (let i = 0; i < 12; i += 1) {
+      await page.keyboard.press("Shift+Tab");
+      const inside = await page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"][aria-labelledby="appearance-title"]');
+        return Boolean(dialog && document.activeElement && dialog.contains(document.activeElement));
+      });
+      expect(inside).toBe(true);
+    }
+    // Escape closes appearance, restores focus and unlocks background
+    await page.keyboard.press("Escape");
+    await expect(appearance).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(page.locator(".farm-header")).not.toHaveAttribute("inert", "");
+
+    // Capture sheet then appearance: only one modal may be open
+    await captureBehind.click();
+    const capture = page.getByRole("dialog", { name: "记一笔" });
+    await expect(capture).toBeVisible();
+    await expect(page.locator(".farm-header")).toHaveAttribute("inert", "");
+    await page.keyboard.press("Escape");
+    await expect(capture).toHaveCount(0);
+    await expect(captureBehind).toBeFocused();
+    await expect(page.locator(".farm-header")).not.toHaveAttribute("inert", "");
+    // Only one modal element exists at any time while toggling between surfaces
+    await trigger.click();
+    await expect(page.getByRole("dialog", { name: "外观与定时切换" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "记一笔" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
 });

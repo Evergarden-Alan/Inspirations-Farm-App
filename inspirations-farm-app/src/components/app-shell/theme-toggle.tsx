@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { createPortal } from "react-dom";
 import { Clock3, Moon, Sun, X } from "lucide-react";
 import { useTheme, type Theme } from "@/lib/use-theme";
+import { useModalFocus } from "@/lib/modal-focus";
 import {
   DEFAULT_THEME_HOURS,
   fieldsToMinute,
@@ -43,10 +44,12 @@ export function ThemeToggle() {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => {
     setOpen(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
   }, []);
+  useModalFocus(open, dialogRef, closeButtonRef, close);
 
   function toggleOpen() {
     if (!open) {
@@ -63,19 +66,17 @@ export function ThemeToggle() {
 
   useEffect(() => {
     if (!open) return;
-    const timer = window.setTimeout(() => closeButtonRef.current?.focus(), 0);
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        close();
-      }
+    function onOtherModal(event: Event) {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && detail !== "appearance") close();
     }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    window.addEventListener("farm:modal-open", onOtherModal);
+    return () => window.removeEventListener("farm:modal-open", onOtherModal);
   }, [close, open]);
+
+  useEffect(() => {
+    if (open) window.dispatchEvent(new CustomEvent("farm:modal-open", { detail: "appearance" }));
+  }, [open]);
 
   function applyHours() {
     const start = fieldsToMinute(startField);
@@ -99,6 +100,7 @@ export function ThemeToggle() {
 
   const dialog = (
     <div
+      ref={dialogRef}
       className="farm-appearance-dialog fixed inset-x-0 bottom-0 z-[70] max-h-[calc(100dvh-1rem)] overflow-y-auto rounded-t-2xl border-t border-[var(--farm-line)] bg-[var(--farm-paper)] p-4 shadow-2xl lg:inset-auto lg:right-6 lg:top-[4.5rem] lg:w-[20rem] lg:rounded-2xl lg:border"
       style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom))" }}
       role="dialog"
