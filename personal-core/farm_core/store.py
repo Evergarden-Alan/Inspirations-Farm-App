@@ -5,7 +5,7 @@ import sqlite3
 
 DB = 'core.sqlite3'
 APP = 0x4641524D
-VERSION = 2
+VERSION = 3
 V1 = ("CREATE TABLE core_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
       "INSERT INTO core_meta VALUES ('format','farm-core')")
 V2 = (
@@ -20,6 +20,8 @@ SCHEMAS = {
     1: V1,
     2: V1 + V2,
 }
+from .feed_schema import V3 as _V3
+SCHEMAS[3] = V1 + V2 + _V3
 
 class StoreError(Exception):
     pass
@@ -72,8 +74,17 @@ def verify_version(db, version):
     if version >= 2:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         required = {'core_meta', 'schedule_state', 'schedule_rule', 'schedule_exception', 'schedule_receipt'}
+        if version >= 3:
+            required |= {
+                'feed_run', 'feed_item', 'feed_revision', 'feed_observation',
+                'feed_issue', 'feed_user', 'position', 'application_ref',
+            }
         if not required.issubset(tables):
             raise StoreError('wrong_schema')
+        if version >= 3:
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            if 'report_history' not in indexes:
+                raise StoreError('wrong_schema')
 
 def _verify(db):
     verify_version(db, VERSION)
@@ -99,10 +110,12 @@ def initialize(root: Path):
     with closing(_open(path, 'rw', 1.0)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            for statement in SCHEMAS[VERSION]:
+            for statement in SCHEMAS[2]:
                 db.execute(statement)
             db.execute(f'PRAGMA application_id={APP}')
-            db.execute(f'PRAGMA user_version={VERSION}')
+            db.execute('PRAGMA user_version=2')
+            from .feed_schema import apply_v3
+            apply_v3(db)
             _verify(db)
             db.execute('COMMIT')
         except BaseException:

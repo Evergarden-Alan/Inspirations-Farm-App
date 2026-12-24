@@ -6,6 +6,8 @@ from .snapshot import _copy
 from .store import APP, DB, SCHEMAS, StoreError, VERSION, _open, connect, verify_version
 
 V2_DDL = SCHEMAS[2][len(SCHEMAS[1]):]
+# Keep the legacy explicit v1->v2 maintenance path even though the runtime is v3;
+# it produces a verified historical v2 copy for later upgrade_jobs().
 
 def upgrade(source, backup_dir: Path, target: Path):
     """Explicit maintenance path: v1 source -> verified backup -> fresh v2 copy.
@@ -41,3 +43,66 @@ def upgrade(source, backup_dir: Path, target: Path):
                     db.execute('ROLLBACK')
                 raise
         stage.rename(Path(target))
+
+
+def _upgrade_feed_copy(db):
+    from .feed_schema import apply_v3, inventory
+    before = inventory(db, 2)
+    apply_v3(db)
+    after = inventory(db, 3)
+    if any(after[k] != v for k, v in before.items()) or any(
+            count for key, (count, _) in after.items() if key not in before):
+        raise ValueError('migration_mismatch')
+
+
+def upgrade_copy(source, backup_dir, target, *, old, new, migrate):
+    from .store import _db_path
+    source = Path(source); backup_dir = Path(backup_dir); target = Path(target)
+    if not target.is_absolute():
+        raise StoreError('invalid_target')
+    _check_root_path(source)
+    with closing(_open(_db_path(source), 'ro', 1.0)) as db:
+        verify_version(db, old)
+        if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+            raise StoreError('integrity_check_failed')
+        if db.execute('PRAGMA foreign_key_check').fetchone():
+            raise StoreError('foreign_key_check_failed')
+    if backup_dir.exists():
+        if any(backup_dir.iterdir()):
+            raise FileExistsError('backup_exists')
+        snapshot_dir = backup_dir
+    else:
+        snapshot_dir = backup_dir
+    _copy(source, snapshot_dir, old)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError('target_exists')
+    with TemporaryDirectory(dir=target.parent) as scratch:
+        stage = Path(scratch) / 'stage'
+        _copy(snapshot_dir, stage, old)
+        with closing(_open(stage / DB, 'rw', 1.0)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                verify_version(db, old)
+                migrate(db)
+                verify_version(db, new)
+                if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+                    raise StoreError('integrity_check_failed')
+                if db.execute('PRAGMA foreign_key_check').fetchone():
+                    raise StoreError('foreign_key_check_failed')
+                db.execute('COMMIT')
+            except BaseException:
+                if db.in_transaction:
+                    db.execute('ROLLBACK')
+                raise
+        with closing(connect(stage, version=new)) as db:
+            pass
+        stage.rename(target)
+
+
+def _check_root_path(path):
+    from .store import _check_root
+    _check_root(path)
+
+
+def upgrade_jobs(source, backup_dir, target):
+    return upgrade_copy(source, backup_dir, target, old=2, new=3, migrate=_upgrade_feed_copy)

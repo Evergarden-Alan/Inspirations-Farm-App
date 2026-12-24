@@ -42,7 +42,7 @@ class ScheduleMigration(unittest.TestCase):
         backup_dir = next(self.backups.iterdir())
         with closing(connect(self.live, version=1)) as db:
             self.assertEqual(db.execute("SELECT value FROM core_meta WHERE key='sentinel'").fetchone(), ('keep',))
-        with closing(connect(self.target)) as db:
+        with closing(connect(self.target, version=2)) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
             self.assertEqual(db.execute("SELECT value FROM core_meta WHERE key='sentinel'").fetchone(), ('keep',))
             self.assertEqual(db.execute('SELECT * FROM schedule_state').fetchall(), [(1, 0)])
@@ -69,7 +69,7 @@ class ScheduleMigration(unittest.TestCase):
         other = self.base / 'backups2'
         other.mkdir(mode=0o700)
         upgrade(self.live, other, self.target)
-        with closing(connect(self.target)) as db:
+        with closing(connect(self.target, version=2)) as db:
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'schedule_state', 'schedule_rule', 'schedule_exception', 'schedule_receipt'}.issubset(tables))
 
@@ -91,9 +91,9 @@ class ScheduleMigration(unittest.TestCase):
             db.commit()
         saved = self.base / 'saved2'
         restored = self.base / 'restored2'
-        backup(self.target, saved)
-        restore(saved, restored)
-        with closing(connect(restored)) as db:
+        backup(self.target, saved, version=2)
+        restore(saved, restored, version=2)
+        with closing(connect(restored, version=2)) as db:
             self.assertEqual(db.execute('SELECT rev FROM schedule_state').fetchone(), (1,))
             self.assertEqual(db.execute('SELECT count(*) FROM schedule_rule').fetchone(), (1,))
             self.assertEqual(db.execute('SELECT count(*) FROM schedule_exception').fetchone(), (1,))
