@@ -844,3 +844,41 @@ test("R3 永久删除待核对保留条目且确认后刷新列表", async ({ pa
   await expect(card).toHaveCount(0);
   expect(operationBodies.length).toBe(1);
 });
+
+test("R3 推送前读取日记失败不发起写操作且不产生未决记录", async ({ page }) => {
+  test.setTimeout(120_000);
+  const suffix = randomUUID().slice(0, 8);
+  const seedText = `feed-push-prefetch-${suffix}`;
+  await login(page.request);
+  await seedInspiration(page.request, seedText);
+
+  await page.route(/\/api\/daily\?date=/, (route) =>
+    route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, error: "503" }),
+    })
+  );
+  const operationBodies: Array<Record<string, unknown>> = [];
+  await page.route(/\/api\/operations$/, (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    operationBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    return route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: false, state: "pending_verification", operationId: randomUUID() }),
+    });
+  });
+
+  await page.goto("/inspirations");
+  const card = page.locator(".farm-seed-card").filter({ hasText: seedText }).first();
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await card.hover();
+  await card.getByTitle("推送到今日").click();
+  await expect(page.getByRole("alert").filter({ hasText: "读取今日日程失败" })).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(operationBodies.length).toBe(0);
+  await expect(page.getByRole("alert").filter({ hasText: "结果待确认" })).toHaveCount(0);
+  await expect(card.getByTitle("推送到今日")).toBeEnabled();
+});

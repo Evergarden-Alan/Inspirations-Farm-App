@@ -71,6 +71,8 @@ test("capture surfaces bind every operation to a pending intent before submit", 
     assert.match(source, /operationId: operation\.operationId/);
   }
   const feed = read("../src/features/inspirations/inspiration-feed.tsx");
+  const apiCalls = [...feed.matchAll(/apiOperation\(\s*\n?\s*"([A-Za-z]+)"/g)];
+  const kinds = new Set(apiCalls.map((match) => match[1]));
   for (const kind of [
     "createInspiration",
     "appendInspirationPatch",
@@ -78,12 +80,16 @@ test("capture surfaces bind every operation to a pending intent before submit", 
     "setInspirationStatus",
     "deleteInspiration",
   ]) {
-    const index = feed.indexOf(`apiOperation(\n        "${kind}"`) >= 0
-      ? feed.indexOf(`"${kind}"`)
-      : feed.indexOf(`"${kind}"`);
-    assert.ok(index >= 0, `missing ${kind}`);
-    const window = feed.slice(index, index + 600);
-    assert.match(window, /operationId: operation\.operationId/, `${kind} missing operationId`);
+    assert.ok(kinds.has(kind), `missing ${kind}`);
+  }
+  for (const match of apiCalls) {
+    const start = match.index ?? 0;
+    const window = feed.slice(start, start + 700);
+    assert.match(
+      window,
+      /operationId: operation\.operationId/,
+      `${match[1]} missing operationId`,
+    );
   }
 });
 

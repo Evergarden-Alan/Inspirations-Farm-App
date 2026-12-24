@@ -452,9 +452,20 @@ export function InspirationFeed({ initialItems }: InspirationFeedProps = {}) {
     setPushingId(item.id);
     setError(null);
     try {
-      const dailyRes = await apiFetch(`/api/daily?date=${date}`);
-      const dailyData = await dailyRes.json();
-      const baseRevision = dailyData.exists ? dailyData.sha : null;
+      let dailyData: { ok?: boolean; exists?: boolean; sha?: string };
+      try {
+        const dailyRes = await apiFetch(`/api/daily?date=${encodeURIComponent(date)}`);
+        dailyData = await dailyRes.json();
+        if (!dailyRes.ok || dailyData.ok !== true) {
+          throw new Error("Daily read failed");
+        }
+      } catch (err) {
+        if (err instanceof AuthError) throw err;
+        release(operation);
+        setError("读取今日日程失败，暂时无法推送");
+        return;
+      }
+      const baseRevision = dailyData.exists ? dailyData.sha ?? null : null;
       const result = await apiOperation(
         "pushIdeaToDaily",
         { ideaId: item.id },
