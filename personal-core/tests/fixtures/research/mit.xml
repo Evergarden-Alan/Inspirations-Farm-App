@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>MIT News - Research</title>
+    <link>https://news.mit.edu/rss/research</link>
+    <description>Research news</description>
+    <item>
+      <title>Synthetic research finding</title>
+      <link>https://news.mit.edu/2026/synthetic-research-finding-1225</link>
+      <guid isPermaLink="false">mit-news-0001</guid>
+      <pubDate>Thu, 25 Dec 2026 09:00:00 +0000</pubDate>
+      <description>Short summary with a link to the paper.</description>
+      <category>Research</category>
+    </item>
+    <item>
+      <title>Second report on the same paper</title>
+      <link>https://news.mit.edu/2026/second-report-1224</link>
+      <guid isPermaLink="false">mit-news-0002</guid>
+      <pubDate>Wed, 24 Dec 2026 09:00:00 +0000</pubDate>
+      <description>No journal details.</description>
+      <atom:link xmlns:atom="http://www.w3.org/2005/Atom" rel="related" href="https://doi.org/10.5555/example.123"/>
+    </item>
+    <item>
+      <title>No guid fallback to link</title>
+      <link>https://news.mit.edu/2026/fallback-1223</link>
+      <pubDate>Tue, 23 Dec 2026 08:00:00 +0000</pubDate>
+    </item>
+    <item>
+      <title>Missing link row</title>
+      <guid isPermaLink="false">mit-news-bad</guid>
+    </item>
+  </channel>
+</rss>

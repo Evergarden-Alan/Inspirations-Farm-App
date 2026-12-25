@@ -1,0 +1,30 @@
+{
+  "header": {"type": "esearch", "version": "0.3"},
+  "esearchresult": {
+    "count": "2",
+    "retmax": "2",
+    "retstart": "0",
+    "idlist": ["40000001", "40000002"]
+  },
+  "result": {
+    "uids": ["40000001", "40000002"],
+    "40000001": {
+      "uid": "40000001",
+      "title": "Synthetic PubMed Record One",
+      "authors": [{"name": "Example A."}],
+      "pubdate": "2026 Dec",
+      "source": "Synthetic Journal",
+      "articleids": [{"idtype": "pubmed", "value": "40000001"}, {"idtype": "doi", "value": "10.5555/example.123"}],
+      "elocationid": "doi: 10.5555/example.123",
+      "fulljournalname": "Synthetic Journal"
+    },
+    "40000002": {
+      "uid": "40000002",
+      "title": "Synthetic PubMed Record Two",
+      "authors": [],
+      "pubdate": "2026",
+      "source": "Synthetic Journal",
+      "articleids": [{"idtype": "pubmed", "value": "40000002"}]
+    }
+  }
+}

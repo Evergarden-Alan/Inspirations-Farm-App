@@ -1,0 +1,35 @@
+{
+  "status": "ok",
+  "message": {
+    "items": [
+      {
+        "DOI": "10.5555/example.123",
+        "type": "journal-article",
+        "title": ["Working Memory and Proof Search"],
+        "author": [{"given": "A.", "family": "Example"}],
+        "container-title": ["Example Journal"],
+        "issued": {"date-parts": [[2026, 12, 20]]},
+        "indexed": {"date-parts": [[2026, 12, 24]]},
+        "URL": "https://doi.org/10.5555/example.123",
+        "relation": {"has-preprint": [{"id": "10.48550/arXiv.2612.00001"}]}
+      },
+      {
+        "DOI": "10.5555/example.124",
+        "type": "journal-article",
+        "title": ["Correction: Working Memory and Proof Search"],
+        "author": [],
+        "issued": {"date-parts": [[2026, 12, 24]]},
+        "indexed": {"date-parts": [[2026, 12, 24]]},
+        "URL": "https://doi.org/10.5555/example.124",
+        "update-to": [{"DOI": "10.5555/example.123", "type": "correction"}]
+      },
+      {
+        "DOI": "bad-doi",
+        "type": "journal-article",
+        "title": ["Broken DOI Row"],
+        "issued": {"date-parts": [[2026]]}
+      }
+    ],
+    "next-cursor": "cursor-page-2"
+  }
+}
