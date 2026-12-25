@@ -1,0 +1,237 @@
+{
+  "page": {
+    "snapshot": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "latest": {
+      "day": "2026-12-25",
+      "status": "ok",
+      "sources": [
+        {
+          "source": "arxiv",
+          "status": "ok",
+          "accepted": 1,
+          "rejected": 0
+        }
+      ]
+    },
+    "lastUsable": {
+      "iid": "30000000-0000-4000-8000-000000000001",
+      "day": "2026-12-25"
+    },
+    "issue": {
+      "iid": "30000000-0000-4000-8000-000000000001",
+      "day": "2026-12-25",
+      "seq": 1
+    },
+    "items": [
+      {
+        "wid": "10000000-0000-4000-8000-000000000001",
+        "vid": "20000000-0000-4000-8000-000000000001",
+        "title": "Synthetic Paper",
+        "type": "preprint",
+        "level": "abstract",
+        "status": "active",
+        "mode": "deep",
+        "reason": "direct",
+        "why": {
+          "matches": [
+            {
+              "id": "00000000-0000-4000-8000-000000000099",
+              "label": "Memory",
+              "priority": 2,
+              "paused": false
+            }
+          ],
+          "modeReason": "direct",
+          "blocks": [
+            {
+              "kind": "fact",
+              "text": "Synthetic fact.",
+              "refs": [
+                {
+                  "vid": "20000000-0000-4000-8000-000000000001",
+                  "locator": "Abstract"
+                }
+              ]
+            }
+          ],
+          "origin": "rule"
+        },
+        "saved": true,
+        "later": false,
+        "stage": 3,
+        "finished": false,
+        "revision": 2
+      }
+    ],
+    "next": null
+  },
+  "detail": {
+    "work": {
+      "wid": "10000000-0000-4000-8000-000000000001",
+      "kind": "paper"
+    },
+    "versions": [
+      {
+        "vid": "20000000-0000-4000-8000-000000000001",
+        "edition": "arxiv:2612.00001v2",
+        "revision": 1,
+        "level": "abstract",
+        "status": "active"
+      }
+    ],
+    "current": {
+      "vid": "20000000-0000-4000-8000-000000000001",
+      "edition": "arxiv:2612.00001v2",
+      "revision": 1,
+      "level": "abstract",
+      "status": "active",
+      "payload": {
+        "title": "Synthetic Paper",
+        "authors": [
+          "A. Example"
+        ],
+        "source": "arxiv",
+        "url": "https://arxiv.org/abs/2612.00001v2",
+        "published": "2026-12-20T09:00:00Z",
+        "updated": "2026-12-24T10:00:00Z",
+        "type": "preprint",
+        "review": "unknown",
+        "abstract": "Synthetic abstract.",
+        "rights": {
+          "display": true
+        },
+        "locations": [],
+        "language": null
+      }
+    },
+    "card": {
+      "iid": "30000000-0000-4000-8000-000000000001",
+      "mode": "deep",
+      "reason": "direct",
+      "guide": {
+        "matches": [
+          {
+            "id": "00000000-0000-4000-8000-000000000099",
+            "label": "Memory",
+            "priority": 2,
+            "paused": false
+          }
+        ],
+        "modeReason": "direct",
+        "blocks": [
+          {
+            "kind": "fact",
+            "text": "Synthetic fact.",
+            "refs": [
+              {
+                "vid": "20000000-0000-4000-8000-000000000001",
+                "locator": "Abstract"
+              }
+            ]
+          }
+        ],
+        "origin": "rule"
+      }
+    },
+    "library": {
+      "revision": 2,
+      "saved": true,
+      "later": false,
+      "mode": "deep"
+    },
+    "reading": {
+      "vid": "20000000-0000-4000-8000-000000000001",
+      "stage": 3,
+      "lightDone": false,
+      "original": false,
+      "finished": false,
+      "notes": [
+        {
+          "text": "",
+          "locator": ""
+        },
+        {
+          "text": "",
+          "locator": ""
+        },
+        {
+          "text": "",
+          "locator": ""
+        },
+        {
+          "text": "",
+          "locator": ""
+        },
+        {
+          "text": "",
+          "locator": ""
+        },
+        {
+          "text": "",
+          "locator": ""
+        }
+      ]
+    },
+    "links": [
+      {
+        "oid": "40000000-0000-4000-8000-000000000001",
+        "kind": "question",
+        "label": "Why?",
+        "revision": 1
+      }
+    ]
+  },
+  "preferences": {
+    "revision": 1,
+    "config": {
+      "interests": [
+        {
+          "id": "00000000-0000-4000-8000-000000000099",
+          "label": "Memory",
+          "terms": [
+            "Working Memory"
+          ],
+          "priority": 2,
+          "mode": "deep",
+          "paused": false
+        }
+      ],
+      "mix": [
+        60,
+        20,
+        20
+      ],
+      "limit": 10
+    }
+  },
+  "objects": {
+    "items": [
+      {
+        "oid": "40000000-0000-4000-8000-000000000001",
+        "kind": "question",
+        "label": "Why?",
+        "revision": 1
+      }
+    ],
+    "next": null
+  },
+  "receipt": {
+    "operationId": "50000000-0000-4000-8000-000000000001",
+    "target": "work:10000000-0000-4000-8000-000000000001",
+    "revision": 2,
+    "action": "setFlags",
+    "appliedAt": "2026-12-25T04:00:00Z"
+  },
+  "command": {
+    "operationId": "50000000-0000-4000-8000-000000000001",
+    "target": "work:10000000-0000-4000-8000-000000000001",
+    "expectedRevision": 0,
+    "action": "checkpoint",
+    "payload": {
+      "vid": "20000000-0000-4000-8000-000000000001",
+      "stage": 3,
+      "text": "两组题难度可能不同",
+      "locator": "§3"
+    }
+  }
+}
