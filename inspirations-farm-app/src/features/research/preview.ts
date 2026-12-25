@@ -96,7 +96,7 @@ export function previewReading(
   }
   const currentVid = current.vid;
   const hasUnboundDraft = Object.keys(drafts).some(
-    (key) => key.startsWith(`${wid}:${currentVid}:`) && drafts[key].dirty,
+    (key) => key.startsWith(`${wid}:${currentVid}:`) && drafts[key].dirty && key !== draftKey(wid, currentVid, 0),
   );
   const activeDraft = Boolean((draft && draft.dirty && draft.vid === currentVid) || hasUnboundDraft);
   return {

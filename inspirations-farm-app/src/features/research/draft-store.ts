@@ -1,7 +1,7 @@
 "use client";
 
 import type { DraftEntry, DraftMap } from "./reading-model";
-import { draftKey, putDraft } from "./reading-model";
+import { draftKey, markStaleIfDiverged, putDraft, reconcileAfterSave } from "./reading-model";
 
 type Listener = () => void;
 
@@ -13,6 +13,7 @@ export class ResearchDraftStore {
   private drafts: DraftMap = {};
   private listeners = new Set<Listener>();
   private cached: DraftMap = {};
+  private inFlight = new Map<string, string>();
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -32,7 +33,44 @@ export class ResearchDraftStore {
   }
 
   put(wid: string, vid: string, step: number, text: string, originalText: string, baseRevision: number): void {
-    const next = putDraft(this.drafts, wid, vid, step, text, originalText, baseRevision);
+    const key = draftKey(wid, vid, step);
+    const submitted = this.inFlight.get(key);
+    const next = putDraft(this.drafts, wid, vid, step, text, originalText, baseRevision, submitted);
+    if (next === this.drafts) return;
+    this.drafts = next;
+    this.publish();
+  }
+
+  beginSave(wid: string, vid: string, step: number, submittedText: string): void {
+    this.inFlight.set(draftKey(wid, vid, step), submittedText);
+  }
+
+  abortSave(wid: string, vid: string, step: number): void {
+    this.inFlight.delete(draftKey(wid, vid, step));
+  }
+
+  /** Confirmed receipt settles only the submitted snapshot; newer edits (including empty) survive. */
+  confirmSave(
+    wid: string,
+    vid: string,
+    step: number,
+    submittedText: string,
+    newRevision: number,
+  ): void {
+    const key = draftKey(wid, vid, step);
+    this.inFlight.delete(key);
+    const entry = this.drafts[key];
+    if (!entry) return;
+    const next = reconcileAfterSave(entry, submittedText, newRevision, entry.originalText ?? "");
+    const drafts = { ...this.drafts };
+    if (next === undefined) delete drafts[key];
+    else drafts[key] = next;
+    this.drafts = drafts;
+    this.publish();
+  }
+
+  reconcileWithRemote(wid: string, vid: string, step: number, remoteText: string, latestRevision: number): void {
+    const next = markStaleIfDiverged(this.drafts, wid, vid, step, remoteText, latestRevision);
     if (next === this.drafts) return;
     this.drafts = next;
     this.publish();
@@ -46,6 +84,7 @@ export class ResearchDraftStore {
 
   clearAll(): void {
     this.drafts = {};
+    this.inFlight.clear();
     this.publish();
   }
 

@@ -27,9 +27,10 @@ import {
 } from "./query";
 import { useResearchDetail, useResearchList } from "./use-research";
 import {
+  canSubmitWithoutChoice,
+  chooseLocalDraft,
   draftKey,
   mayFinish,
-  pruneSavedDrafts,
   type DraftMap,
 } from "./reading-model";
 import { initialStep, shouldAskBeforeSwitch } from "./study-actions";
@@ -83,6 +84,9 @@ type ConflictInfo = {
   operationId: string;
   localText: string;
   submittedRevision: number;
+  wid: string | null;
+  vid: string | null;
+  step: number | null;
 };
 
 export function ResearchView({
@@ -143,6 +147,23 @@ export function ResearchView({
     setDetailSnapshot(nextSnapshot);
     if (query.wid) detailState.refresh(nextSnapshot);
   }, [list.page?.snapshot, query.wid, detailState]);
+
+  const detailWid = detailState.detail?.work.wid ?? null;
+  const detailVid = detailState.detail?.current.vid ?? null;
+  const detailRevision = detailState.detail?.library.revision ?? null;
+  const detailNotesKey = detailState.detail
+    ? detailState.detail.reading.notes.map((note) => note.text).join("\u0000")
+    : null;
+  useEffect(() => {
+    const loaded = detailState.detail;
+    if (!loaded) return;
+    const wid = loaded.work.wid;
+    const vid = loaded.current.vid;
+    for (let step = 1; step <= 6; step++) {
+      if (!drafts[draftKey(wid, vid, step)]?.dirty) continue;
+      draftStore.reconcileWithRemote(wid, vid, step, loaded.reading.notes[step - 1]?.text ?? "", loaded.library.revision);
+    }
+  }, [detailWid, detailVid, detailRevision, detailNotesKey, drafts, detailState.detail, draftStore]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -267,13 +288,18 @@ export function ResearchView({
   const detail = detailState.detail;
 
   function currentDraft() {
-    if (!detail) return { step: 1, text: "", dirty: false };
+    if (!detail) return { step: 1, text: "", dirty: false, stale: false };
     const wid = detail.work.wid;
     const vid = detail.current.vid;
     const marker = drafts[draftKey(wid, vid, 0)];
     const step = marker?.step ?? initialStep(detail);
     const entry = drafts[draftKey(wid, vid, step)];
-    return { step, text: entry?.text ?? detail.reading.notes[step - 1]?.text ?? "", dirty: entry?.dirty ?? false };
+    return {
+      step,
+      text: entry?.text ?? detail.reading.notes[step - 1]?.text ?? "",
+      dirty: entry?.dirty ?? false,
+      stale: entry?.stale ?? false,
+    };
   }
 
   function setDraftFor(step: number, text: string) {
@@ -335,18 +361,32 @@ export function ResearchView({
     });
   }, [query.wid]);
 
-  function markConflictCoordinate(command: ResearchCommand, localText: string) {
+  function markConflictCoordinate(
+    command: ResearchCommand,
+    localText: string,
+    wid: string | null,
+    vid: string | null,
+    step: number | null,
+  ) {
     setConflict({
       target: command.target,
       operationId: command.operationId,
       localText,
       submittedRevision: command.expectedRevision,
+      wid,
+      vid,
+      step,
     });
   }
 
   async function runCommand(
     command: ResearchCommand,
-    opts: { draft?: string; onSuccess?: (receipt: ResearchReceipt) => void; busyKey?: string } = {},
+    opts: {
+      draft?: string;
+      onSuccess?: (receipt: ResearchReceipt) => void;
+      busyKey?: string;
+      onConflict?: (command: ResearchCommand, localText: string, code: string) => void;
+    } = {},
   ): Promise<CommandOutcome> {
     if (!writeEnabled) {
       toast.info("当前为只读模式，不能保存个人记录");
@@ -373,10 +413,14 @@ export function ResearchView({
       }
       registry.release(command.operationId);
       if (result.code === "REVISION_CONFLICT") {
-        markConflictCoordinate(command, opts.draft ?? "");
-        toast.info("内容已更新，请核对后重试");
-        if (command.target.startsWith("work:")) refreshDetail();
-        list.reload();
+        if (opts.onConflict) {
+          opts.onConflict(command, opts.draft ?? "", result.code);
+        } else {
+          markConflictCoordinate(command, opts.draft ?? "", null, null, null);
+          toast.info("内容已更新，请核对后重试");
+          if (command.target.startsWith("work:")) refreshDetail();
+          list.reload();
+        }
         return "conflict";
       }
       if (result.code === "OPERATION_CONFLICT") {
@@ -466,9 +510,16 @@ export function ResearchView({
   const linkedObjects: ResearchObject[] = detail
     ? detail.links.map((l) => ({ oid: l.oid, kind: l.kind, label: l.label, revision: l.revision }))
     : [];
-  const detailConflict = conflict && detail && conflict.target === `work:${detail.work.wid}`
+  const conflictMatchesDetail = Boolean(
+    conflict && detail
+      && conflict.target === `work:${detail.work.wid}`
+      && conflict.wid === detail.work.wid
+      && conflict.vid === detail.current.vid
+      && conflict.step === detailDraft.step,
+  );
+  const detailConflict = conflictMatchesDetail && conflict && detail
     ? {
-        localText: detailDraft.text,
+        localText: conflict.localText,
         serverText: detail.reading.notes[detailDraft.step - 1]?.text ?? "",
         onTakeServer: () => {
           const serverText = detail.reading.notes[detailDraft.step - 1]?.text ?? "";
@@ -476,29 +527,37 @@ export function ResearchView({
           setConflict(null);
         },
         onRetry: () => {
-          const text = detailDraft.text;
+          const text = conflict.localText;
           const step = detailDraft.step;
+          const wid = detail.work.wid;
+          const vid = detail.current.vid;
+          const key = draftKey(wid, vid, step);
+          const entry = draftStore.snapshot()[key];
+          const serverText = detail.reading.notes[step - 1]?.text ?? "";
+          if (entry) {
+            draftStore.replace({
+              ...draftStore.snapshot(),
+              [key]: chooseLocalDraft(entry, serverText, detail.library.revision),
+            });
+          }
           const command = pauseCheckpoint(
-            detail.work.wid, detail.current.vid, step, text,
+            wid, vid, step, text,
             detail.reading.notes[step - 1]?.locator ?? "", detail.library.revision,
           );
           setConflict(null);
+          draftStore.beginSave(wid, vid, step, text);
           void runCommand(command, {
-            busyKey: detail.work.wid,
+            busyKey: wid,
             draft: text,
+            onConflict: (failed, localText) => {
+              draftStore.abortSave(wid, vid, step);
+              markConflictCoordinate(failed, localText, wid, vid, step);
+              toast.info("内容又已更新，请再次比较后决定");
+              refreshDetail();
+              list.reload();
+            },
             onSuccess: (receipt) => {
-              draftStore.replace(pruneSavedDrafts(
-                draftStore.snapshot(), detail.work.wid, detail.current.vid,
-                detail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text } : n)),
-              ));
-              detailState.setDetail({
-                ...detail,
-                library: { ...detail.library, revision: receipt.revision },
-                reading: {
-                  ...detail.reading,
-                  notes: detail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text } : n)),
-                },
-              });
+              applySavedNote(detail, wid, vid, step, text, receipt.revision);
               refreshDetail();
               list.reload();
               toast.success("已保存当前阶段");
@@ -521,12 +580,7 @@ export function ResearchView({
     revision: number,
   ) {
     const notes = targetDetail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text: submittedText } : n));
-    draftStore.replace(
-      pruneSavedDrafts(
-        draftStore.snapshot(), wid, vid,
-        notes,
-      ),
-    );
+    draftStore.confirmSave(wid, vid, step, submittedText, revision);
     if (detailState.detail?.work.wid === wid && detailState.detail.current.vid === vid) {
       detailState.setDetail({
         ...targetDetail,
@@ -635,9 +689,20 @@ export function ResearchView({
             const vid = detail.current.vid;
             const step = detailDraft.step;
             const submittedText = detailDraft.text;
+            const remoteText = detail.reading.notes[step - 1]?.text ?? "";
+            const entry = draftStore.snapshot()[draftKey(wid, vid, step)];
+            if (!canSubmitWithoutChoice(entry, remoteText)) {
+              markConflictCoordinate(
+                pauseCheckpoint(wid, vid, step, submittedText, currentLocator(step), detail.library.revision),
+                submittedText, wid, vid, step,
+              );
+              toast.info("远端内容已变化，请先比较后再保存");
+              return;
+            }
             const command = pauseCheckpoint(
               wid, vid, step, submittedText, currentLocator(step), detail.library.revision,
             );
+            draftStore.beginSave(wid, vid, step, submittedText);
             setSavingLabel("正在保存…");
             void (async () => {
               try {
@@ -645,6 +710,13 @@ export function ResearchView({
                 outcome = await runCommand(command, {
                   busyKey: wid,
                   draft: submittedText,
+                  onConflict: (failed, localText) => {
+                    draftStore.abortSave(wid, vid, step);
+                    markConflictCoordinate(failed, localText, wid, vid, step);
+                    toast.info("内容已更新，请核对后重试");
+                    refreshDetail();
+                    list.reload();
+                  },
                   onSuccess: (receipt) => {
                     applySavedNote(detail, wid, vid, step, submittedText, receipt.revision);
                     refreshDetail();
@@ -652,6 +724,7 @@ export function ResearchView({
                     toast.success("已保存当前阶段");
                   },
                 });
+                if (outcome !== "ok") draftStore.abortSave(wid, vid, step);
                 if (outcome !== "ok" && outcome !== "pending") setSavingLabel(null);
               } finally {
                 setSavingLabel(null);
@@ -664,9 +737,20 @@ export function ResearchView({
             const vid = detail.current.vid;
             const step = detailDraft.step;
             const submittedText = detailDraft.text;
+            const remoteText = detail.reading.notes[step - 1]?.text ?? "";
+            const entry = draftStore.snapshot()[draftKey(wid, vid, step)];
+            if (!canSubmitWithoutChoice(entry, remoteText)) {
+              markConflictCoordinate(
+                pauseCheckpoint(wid, vid, step, submittedText, currentLocator(step), detail.library.revision),
+                submittedText, wid, vid, step,
+              );
+              toast.info("远端内容已变化，请先比较后再保存");
+              return;
+            }
             const first = pauseCheckpoint(
               wid, vid, step, submittedText, currentLocator(step), detail.library.revision,
             );
+            draftStore.beginSave(wid, vid, step, submittedText);
             const start = async () => {
               setSavingLabel("正在保存记录…");
               let firstOutcome: CommandOutcome = "rejected";
@@ -674,11 +758,19 @@ export function ResearchView({
               firstOutcome = await runCommand(first, {
                 busyKey: wid,
                 draft: submittedText,
+                onConflict: (failed, localText) => {
+                  draftStore.abortSave(wid, vid, step);
+                  markConflictCoordinate(failed, localText, wid, vid, step);
+                  toast.info("内容已更新，请核对后重试");
+                  refreshDetail();
+                  list.reload();
+                },
                 onSuccess: (receipt) => {
                   confirmedRevision = receipt.revision;
                   applySavedNote(detail, wid, vid, step, submittedText, receipt.revision);
                 },
               });
+              if (firstOutcome !== "ok") draftStore.abortSave(wid, vid, step);
               if (firstOutcome === "pending") {
                 setSavingLabel(null);
                 return;

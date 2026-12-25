@@ -14,6 +14,8 @@ export type DraftEntry = {
   dirty: boolean;
   originalText?: string;
   baseRevision?: number;
+  stale?: boolean;
+  remoteText?: string;
 };
 
 export type DraftMap = Record<string, DraftEntry>;
@@ -62,26 +64,118 @@ export function putDraft(
   text: string,
   originalText: string,
   baseRevision: number,
+  submittedText?: string,
 ): DraftMap {
   const key = draftKey(wid, vid, step);
   const next = { ...previous };
-  if (text === originalText) {
+  const existing = previous[key];
+  // Returning to the currently saved text clears the draft only when no save of
+  // an earlier snapshot is in flight. While a save is pending, clearing or
+  // reverting is a newer edit that must survive the receipt.
+  if (text === originalText && (submittedText === undefined || text === submittedText)) {
     delete next[key];
     return next;
   }
-  const existing = previous[key];
   next[key] = {
     step,
     text,
     dirty: true,
     originalText: existing?.originalText ?? originalText,
     baseRevision: existing?.baseRevision ?? baseRevision,
+    ...(existing?.stale ? { stale: true, remoteText: existing.remoteText } : {}),
   };
   return next;
 }
 
+export function draftMatchesRemote(
+  map: DraftMap,
+  wid: string,
+  vid: string,
+  step: number,
+  remoteText: string,
+): boolean {
+  const entry = map[draftKey(wid, vid, step)];
+  if (!entry) return true;
+  return (entry.originalText ?? "") === remoteText;
+}
+
+export function isStaleDraft(entry: DraftEntry | undefined, remoteText: string): boolean {
+  if (!entry || !entry.dirty) return false;
+  return (entry.originalText ?? "") !== remoteText;
+}
+
+export function markStaleIfDiverged(
+  previous: DraftMap,
+  wid: string,
+  vid: string,
+  step: number,
+  remoteText: string,
+  latestRevision: number,
+): DraftMap {
+  const key = draftKey(wid, vid, step);
+  const entry = previous[key];
+  if (!entry || !entry.dirty) return previous;
+  if ((entry.originalText ?? "") === remoteText) {
+    if (!entry.stale && entry.remoteText === undefined) return previous;
+    const cleaned: DraftEntry = { ...entry, baseRevision: latestRevision };
+    delete cleaned.stale;
+    delete cleaned.remoteText;
+    return { ...previous, [key]: cleaned };
+  }
+  if (entry.stale && entry.remoteText === remoteText && entry.baseRevision === latestRevision) return previous;
+  return {
+    ...previous,
+    [key]: { ...entry, stale: true, remoteText, baseRevision: latestRevision },
+  };
+}
+
+export function canSubmitWithoutChoice(entry: DraftEntry | undefined, remoteText: string): boolean {
+  if (!entry) return true;
+  if (entry.stale) return false;
+  if (entry.originalText !== undefined && entry.originalText !== remoteText) return false;
+  return true;
+}
+
+export function chooseLocalDraft(
+  entry: DraftEntry,
+  remoteText: string,
+  latestRevision: number,
+): DraftEntry {
+  return {
+    ...entry,
+    stale: false,
+    remoteText: undefined,
+    originalText: remoteText,
+    baseRevision: latestRevision,
+    dirty: entry.text !== remoteText,
+  };
+}
+
+/** Reconcile the draft after a confirmed save; newer edits (including empty text) survive. */
+export function reconcileAfterSave(
+  entry: DraftEntry | undefined,
+  submittedText: string,
+  newRevision: number,
+  _previousOriginal: string,
+): DraftEntry | undefined {
+  void _previousOriginal;
+  if (!entry) return undefined;
+  if (entry.text === submittedText) return undefined;
+  return {
+    step: entry.step,
+    text: entry.text,
+    dirty: true,
+    originalText: submittedText,
+    baseRevision: newRevision,
+  };
+}
+
 export function hasDirtyDrafts(map: DraftMap): boolean {
   return Object.values(map).some((entry) => entry.dirty);
+}
+
+export function hasOpenDraft(map: DraftMap, wid: string, vid: string, step: number): boolean {
+  return Boolean(map[draftKey(wid, vid, step)]?.dirty);
 }
 
 /** A confirmed save only retires the exact text that was submitted; newer edits stay dirty. */
