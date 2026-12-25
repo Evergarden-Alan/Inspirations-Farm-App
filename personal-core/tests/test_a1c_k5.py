@@ -7,7 +7,7 @@ from farm_core.schedule_commands import apply
 from farm_core.schedule_reader import read_day
 from farm_core.snapshot import backup, restore
 
-NOW = datetime(2026, 12, 24, 10, 0, tzinfo=timezone(timedelta(hours=8)))
+NOW = datetime(2026, 12, 24, 9, 0, tzinfo=timezone(timedelta(hours=8)))
 RULE = dict(ruleId='r1', name='课程', timezone='Asia/Shanghai', effectiveFrom='2026-12-24',
             effectiveUntil=None, weekdays=[4], enabled=True,
             slots=[dict(slotId='s', title='课', start='10:00', end='10:30', endDayOffset=0)])

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useFeedPending, useFeedPendingRegistry } from "@/features/discover/feed-pending-provider";
 import { checkFeedReceipt } from "@/features/discover/use-feed";
 import { toast } from "@/components/app-shell/toast";
@@ -12,10 +12,13 @@ import { toast } from "@/components/app-shell/toast";
  */
 export function FeedPendingNotice() {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const pending = useFeedPending();
   const registry = useFeedPendingRegistry();
   if (!pending || pending.phase !== "pending") return null;
-  if (pathname.startsWith("/discover")) return null;
+  const section = searchParams.get("section");
+  const jobsSectionMounted = pathname === "/discover" && section !== "research";
+  if (jobsSectionMounted) return null;
 
   async function verify() {
     if (!pending) return;

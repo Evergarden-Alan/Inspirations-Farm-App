@@ -23,8 +23,13 @@ function validExtrasDate(value: string): boolean {
   return year >= 2000 && year <= 2099;
 }
 
+export function todayExtrasEnabledFromEnv(): boolean {
+  return (process.env.FARM_EXTRAS_ENABLED === "1" || process.env.FARM_SCHEDULE_ENABLED === "1")
+    && Boolean(process.env.FARM_CORE_BASE_URL);
+}
+
 export function envTodayExtrasRequest(): TodayExtrasRequest | undefined {
-  if (process.env.FARM_EXTRAS_ENABLED !== "1") return undefined;
+  if (process.env.FARM_EXTRAS_ENABLED !== "1" && process.env.FARM_SCHEDULE_ENABLED !== "1") return undefined;
   const baseUrl = process.env.FARM_CORE_BASE_URL;
   const token = process.env.FARM_CORE_READ_TOKEN;
   if (!baseUrl || !token) return undefined;
@@ -48,7 +53,7 @@ export async function handleTodayExtras(
   const denied = deps.guard(request);
   if (denied) return denied;
 
-  const enabled = deps.enabled ?? process.env.FARM_EXTRAS_ENABLED === "1";
+  const enabled = deps.enabled ?? todayExtrasEnabledFromEnv();
   if (!enabled) return json(503, { ok: false, code: "EXTRAS_DISABLED" });
 
   const requestAdapter = deps.request ?? envTodayExtrasRequest();

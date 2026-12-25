@@ -116,7 +116,7 @@ def make_schedule_app(root, authorize, read_clock=None, read_day_override=None):
                     return reply(400, {'error': str(err), 'code': str(err)})
 
             if path.startswith('/v1/schedule-operations/') and method == 'GET':
-                if 'schedule.read' not in scopes:
+                if 'schedule.read' not in scopes and 'schedule.write' not in scopes:
                     return reply(403, {'error': 'scope'})
                 operation_id = path[len('/v1/schedule-operations/'):]
                 if not operation_id or '/' in operation_id:

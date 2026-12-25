@@ -32,6 +32,7 @@ import { projectToday } from "@/features/daily/today-projection";
 import { candidateKey, isSnoozed, rankCandidates } from "@/features/daily/next-action";
 import { NextActionCard } from "@/features/daily/next-action-card";
 import { FixedAgenda } from "@/features/daily/fixed-agenda";
+import type { ScheduleAccess } from "@/features/daily/schedule-editor";
 import { useTodayExtras } from "@/features/daily/use-today-extras";
 import { selectAgenda } from "@/features/daily/agenda-action";
 import {
@@ -65,6 +66,7 @@ interface DailyDashboardProps {
   initialDate?: string;
   initialSnapshot?: DaySnapshot;
   extrasEnabled?: boolean;
+  scheduleAccess?: ScheduleAccess;
 }
 
 interface PendingOperationRecord {
@@ -166,7 +168,7 @@ function currentTimeMs(): number {
   return Date.now();
 }
 
-export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = false }: DailyDashboardProps = {}) {
+export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = false, scheduleAccess = { read: false, write: false } }: DailyDashboardProps = {}) {
   const {
     viewDate: date,
     currentLogicalDate,
@@ -1245,6 +1247,7 @@ export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = f
           </div>
         </CardContent>
       </Card>
+      <FixedAgenda state={extrasState} viewDate={date} nowMs={clockMs} access={scheduleAccess} refreshKey={extrasRefreshKey} />
       {focusTimerModal}
       </>
     );
@@ -1287,6 +1290,7 @@ export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = f
           </div>
         </CardContent>
       </Card>
+      <FixedAgenda state={extrasState} viewDate={date} nowMs={clockMs} access={scheduleAccess} refreshKey={extrasRefreshKey} />
       {focusTimerModal}
       </>
     );
@@ -1371,6 +1375,31 @@ export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = f
       .map(([key]) => key),
   );
 
+  const agendaSlotTitle = (slotId: string) => {
+    if (extrasState.status !== "ready" && extrasState.status !== "partial") return "固定安排";
+    return extrasState.data.slots.find((slot) => `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}` === slotId)?.title ?? "固定安排";
+  };
+  const agendaState =
+    agendaSelection?.kind === "overlap"
+      ? {
+          kind: "overlap" as const,
+          title: agendaSelection.items.map((item) => agendaSlotTitle(item.key)).join(" / "),
+          reason: "当前有多项固定安排重叠，请在固定安排中查看。",
+        }
+      : agendaSelection?.kind === "current"
+        ? {
+            kind: "appointment" as const,
+            title: agendaSlotTitle(agendaSelection.items[0].key),
+            reason: "当前固定安排进行中。",
+          }
+        : agendaSelection?.kind === "upcoming"
+          ? {
+              kind: "appointment" as const,
+              title: agendaSlotTitle(agendaSelection.items[0].key),
+              reason: `${agendaSelection.minutes} 分钟后开始。`,
+            }
+          : null;
+  const missingDiaryAgenda = projection.status === "missing" ? agendaState : null;
   const nextActionState =
     currentLogicalDate !== date
       ? {
@@ -1379,46 +1408,28 @@ export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = f
           reason: `当前仍显示 ${date}，不是当前逻辑日 ${currentLogicalDate}；切换后再生成下一步推荐。`,
           currentDate: currentLogicalDate,
         }
-      : projection.status !== "ready"
-      ? {
-          kind: "unsafe" as const,
-          title: projection.status === "missing" ? "缺少当日日程" : projection.status === "ambiguous" ? "当日日程标题重复" : "日程结构需要核对",
-          reason:
-            projection.status === "missing"
-              ? "未找到唯一的「# 当日日程」章节，暂不显示可写清单。"
-              : projection.status === "ambiguous"
-                ? "发现多个「# 当日日程」章节，无法确定写入位置。"
-                : "任务与当日日程快照不一致或跨区，暂时只读。",
-        }
       : focusSession && focusSession.timer.date === date
         ? {
             kind: "focus" as const,
             title: focusSession.task.displayText || recoveredTask(focusSession.timer).displayText,
             reason: "专注会话仍在进行，可回到原计时器继续。",
           }
-        : agendaSelection?.kind === "overlap"
+        : projection.status === "missing" && missingDiaryAgenda
+          ? missingDiaryAgenda
+          : projection.status !== "ready"
           ? {
-              kind: "overlap" as const,
-              title: agendaSelection.items.map((item) => item.key.split(":")[1] ?? item.key).join(" / "),
-              reason: "当前有多项固定安排重叠，请在固定安排中查看。",
+              kind: "unsafe" as const,
+              title: projection.status === "missing" ? "缺少当日日程" : projection.status === "ambiguous" ? "当日日程标题重复" : "日程结构需要核对",
+              reason:
+                projection.status === "missing"
+                  ? "未找到唯一的「# 当日日程」章节，可查看固定安排；需要写任务时先创建当日日记。"
+                  : projection.status === "ambiguous"
+                    ? "发现多个「# 当日日程」章节，无法确定写入位置。"
+                    : "任务与当日日程快照不一致或跨区，暂时只读。",
             }
-          : agendaSelection?.kind === "current"
-            ? {
-                kind: "appointment" as const,
-                title: extrasState.status === "ready" || extrasState.status === "partial"
-                  ? extrasState.data.slots.find((slot) => `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}` === agendaSelection.items[0].key)?.title ?? "固定安排"
-                  : "固定安排",
-                reason: "当前固定安排进行中。",
-              }
-            : agendaSelection?.kind === "upcoming"
-              ? {
-                  kind: "appointment" as const,
-                  title: extrasState.status === "ready" || extrasState.status === "partial"
-                    ? extrasState.data.slots.find((slot) => `${slot.ruleId}:${slot.slotId}:${slot.localStartDate}` === agendaSelection.items[0].key)?.title ?? "固定安排"
-                    : "固定安排",
-                  reason: `${agendaSelection.minutes} 分钟后开始。`,
-                }
-              : currentCandidate
+          : agendaState
+            ? agendaState
+            : currentCandidate
           ? {
               kind: "candidate" as const,
               title: currentCandidate.row.task.displayText.replace(/🔄/g, "").trim(),
@@ -1456,7 +1467,7 @@ export function DailyDashboard({ initialSnapshot, initialDate, extrasEnabled = f
         if (currentCandidate) snoozeCandidate(currentCandidate.key);
       }}
     />
-    <FixedAgenda state={extrasState} viewDate={date} nowMs={clockMs} />
+    <FixedAgenda state={extrasState} viewDate={date} nowMs={clockMs} access={scheduleAccess} refreshKey={extrasRefreshKey} />
     <Card className="farm-panel">
       <CardHeader className="pb-4 pt-1">
         <div className="flex items-center justify-between gap-4">

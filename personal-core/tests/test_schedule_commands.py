@@ -7,7 +7,7 @@ from farm_core.store import initialize
 from farm_core.schedule_commands import apply, preview, Conflict, ValidationError
 from farm_core.schedule_reader import read_day, read_management
 
-NOW = datetime(2026, 12, 24, 10, 0, tzinfo=timezone(timedelta(hours=8)))
+NOW = datetime(2026, 12, 24, 9, 0, tzinfo=timezone(timedelta(hours=8)))
 OP = '46c9cb25-7ac4-41ab-8407-ef85b5fcba80'
 OP2 = 'b66c7743-8cfa-4f09-b87a-de597b10ff21'
 

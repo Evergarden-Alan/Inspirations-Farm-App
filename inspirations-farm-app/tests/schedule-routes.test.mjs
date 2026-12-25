@@ -5,6 +5,7 @@ import {
   handleSchedulePreview,
   handleScheduleWrite,
   handleScheduleOperation,
+  envScheduleAdapter,
 } from "../src/lib/schedule-handler.ts";
 
 function makeRequest(url, { method = "GET", body, signal } = {}) {
@@ -119,4 +120,52 @@ test("guard runs before everything and errors are mapped", async () => {
   );
   assert.equal(timeout.status, 503);
   assert.equal((await timeout.json()).code, "EXTRAS_UNAVAILABLE");
+});
+
+test("read capability works without write token and writes require write capability", async () => {
+  const keys = ["FARM_SCHEDULE_ENABLED", "FARM_CORE_BASE_URL", "FARM_CORE_READ_TOKEN", "FARM_CORE_WRITE_TOKEN", "FARM_SCHEDULE_WRITE_ENABLED"];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of keys) delete process.env[k];
+    assert.equal(envScheduleAdapter(), undefined);
+    process.env.FARM_SCHEDULE_ENABLED = "1";
+    process.env.FARM_CORE_BASE_URL = "http://127.0.0.1:1";
+    process.env.FARM_CORE_READ_TOKEN = "read";
+    const adapter = envScheduleAdapter();
+    assert.ok(adapter, "read-only schedule config must still be configured");
+    // Preview is a read operation even though it uses POST.
+    let capturedAuth = null;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      capturedAuth = init.headers.Authorization;
+      return Response.json({ ok: true });
+    };
+    try {
+      await adapter("/api/schedule-rules", { method: "GET" });
+      assert.equal(capturedAuth, "Bearer read");
+      await adapter("/api/schedule-rules/preview", { method: "POST", body: {} });
+      assert.equal(capturedAuth, "Bearer read");
+      await assert.rejects(() => adapter("/api/schedule-rules", { method: "POST", body: {} }));
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const writeDisabled = await handleScheduleWrite(
+      makeRequest("http://localhost/api/schedule-rules", { method: "POST", body: { ruleId: "r" } }),
+      { enabled: true, writeEnabled: false, guard: () => null, adapter: async () => { throw new Error("should not call"); } },
+    );
+    assert.equal(writeDisabled.status, 503);
+    assert.equal((await writeDisabled.json()).code, "SCHEDULE_WRITE_DISABLED");
+    const receipt404 = await handleScheduleOperation(
+      makeRequest("http://localhost/api/schedule-operations/op"),
+      deps(async () => Response.json({ state: "pending_verification", operationId: "op" }, { status: 404 })),
+      "op",
+    );
+    assert.equal(receipt404.status, 404);
+    assert.equal((await receipt404.json()).state, "pending_verification");
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
 });

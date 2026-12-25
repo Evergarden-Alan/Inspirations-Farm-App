@@ -14,6 +14,8 @@ import { CaptureProvider } from "@/features/capture/use-text-capture";
 import { FeedPendingProvider } from "@/features/discover/feed-pending-provider";
 import { ResearchPendingProvider } from "@/features/research/research-provider";
 import { ResearchDraftProvider } from "@/features/research/draft-provider";
+import { SchedulePendingProvider } from "@/features/daily/schedule-pending-provider";
+import { SchedulePendingNotice } from "./schedule-pending-notice";
 import { LogoutClear } from "./logout-clear";
 import { CaptureSheet } from "@/features/capture/capture-sheet";
 import { WorkspaceDateChip } from "./workspace-date-chip";
@@ -31,6 +33,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     <FeedPendingProvider>
     <ResearchPendingProvider>
     <ResearchDraftProvider>
+    <SchedulePendingProvider>
     <CaptureProvider>
     <LogoutClear />
     <div className="farm-app min-h-screen font-sans antialiased">
@@ -70,6 +73,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <LogicalDayNotice />
         <FeedPendingNotice />
         <ResearchPendingNotice />
+        <SchedulePendingNotice />
         <PendingRouteNotice />
         {children}
       </main>
@@ -79,6 +83,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <AppNav variant="mobile" discoverEnabled={discoverEnabled} />
     </div>
     </CaptureProvider>
+    </SchedulePendingProvider>
     </ResearchDraftProvider>
     </ResearchPendingProvider>
     </FeedPendingProvider>

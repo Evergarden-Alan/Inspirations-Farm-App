@@ -286,10 +286,10 @@ class AcceptanceTests(StoreCase):
                             action='create', rule=dict(ruleId='r1', name='课程', timezone='Asia/Shanghai',
                             effectiveFrom='2026-12-24', effectiveUntil=None, weekdays=[4], enabled=True,
                             slots=[dict(slotId='s', title='课', start='10:00', end='10:30', endDayOffset=0)]))
-            schedule_apply(v3, schedule, NOW)
+            schedule_apply(v3, schedule, NOW - timedelta(hours=4))
             cancel = dict(operationId='b66c7743-8cfa-4f09-b87a-de597b10ff21', baseRevision='s1', confirmed=True,
                           action='cancel', ruleId='r1', localStartDate='2026-12-24', slotId='s')
-            schedule_apply(v3, cancel, NOW)
+            schedule_apply(v3, cancel, NOW - timedelta(hours=4))
             ingest(v3, *batch(1, [ROW], mention_report((URL, '甲市', '数据分析'))))
             ingest(v3, *batch(2, [dict(ROW, deadline='2027-01-01')], report()))
             with closing(connect(v3, version=3, writable=True)) as db:

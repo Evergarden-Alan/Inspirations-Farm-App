@@ -6,6 +6,7 @@ export type ScheduleAdapter = (path: string, init: { method: string; body?: unkn
 export interface ScheduleRouteDeps {
   guard: (request: NextRequest) => Response | null;
   enabled?: boolean;
+  writeEnabled?: boolean;
   adapter?: ScheduleAdapter;
   budgetMs?: number;
 }
@@ -33,21 +34,27 @@ export function envScheduleEnabled(): boolean {
   return process.env.FARM_SCHEDULE_ENABLED === "1";
 }
 
+export function scheduleWriteEnabledFromEnv(): boolean {
+  return envScheduleEnabled() && process.env.FARM_SCHEDULE_WRITE_ENABLED !== "0";
+}
+
 export function envScheduleAdapter(): ScheduleAdapter | undefined {
   if (!envScheduleEnabled()) return undefined;
   const baseUrl = process.env.FARM_CORE_BASE_URL;
   const readToken = process.env.FARM_CORE_READ_TOKEN;
   const writeToken = process.env.FARM_CORE_WRITE_TOKEN;
-  if (!baseUrl || !readToken || !writeToken) return undefined;
+  if (!baseUrl || !readToken) return undefined;
   const base = baseUrl.replace(/\/+$/, "");
   return async (path, init) => {
     const url = `${base}${path.replace(/^\/api\//, "/v1/")}`;
-    const write = init.method !== "GET";
+    const write = init.method !== "GET" && !path.endsWith("/preview");
+    const token = write ? writeToken : readToken;
+    if (!token) throw new Error("unconfigured");
     return fetch(url, {
       method: init.method,
       headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${write ? writeToken : readToken}`,
+        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+        Authorization: `Bearer ${token}`,
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: init.signal,
@@ -91,6 +98,7 @@ async function forward(adapter: ScheduleAdapter, path: string, method: string, b
     if (res.status === 200) return json(200, data);
     if (res.status === 400) return json(400, { ok: false, code: (data as { code?: string }).code ?? "INVALID_INPUT" });
     if (res.status === 409) return json(409, { ok: false, code: (data as { code?: string }).code ?? "CONFLICT" });
+    if (res.status === 404) return json(404, { ...(data as Record<string, unknown>), ok: false });
     return json(503, { ok: false, code: "EXTRAS_UNAVAILABLE" });
   } catch {
     return json(503, { ok: false, code: "EXTRAS_UNAVAILABLE" });
@@ -138,6 +146,9 @@ export async function handleScheduleWrite(request: NextRequest, deps: ScheduleRo
   if (!enabled) return scheduleDisabledResponse();
   const adapter = deps.adapter ?? envScheduleAdapter();
   if (!adapter) return scheduleUnconfiguredResponse();
+  if (deps.writeEnabled === false) {
+    return json(503, { ok: false, code: "SCHEDULE_WRITE_DISABLED" });
+  }
   let body: unknown;
   try {
     body = await readBody(request);

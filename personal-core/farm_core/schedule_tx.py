@@ -5,7 +5,7 @@ class Conflict(Exception):
         super().__init__(code)
         self.code = code
 
-def commit_once(root, command, digest, stamp, mutate):
+def commit_once(root, command, digest, stamp, mutate, verify=None):
     op = command['operationId']
     with write(root) as db:
         row = db.execute('SELECT request_digest,applied_rev,rule_id FROM schedule_receipt WHERE operation_id=?', (op,)).fetchone()
@@ -17,6 +17,8 @@ def commit_once(root, command, digest, stamp, mutate):
         if command['baseRevision'] != f's{current}':
             raise Conflict('STALE_REVISION')
         rid = mutate(db)
+        if verify is not None:
+            verify(db)
         changed = db.execute('UPDATE schedule_state SET rev=rev+1 WHERE singleton=1 AND rev=?', (current,))
         if changed.rowcount != 1:
             raise Conflict('STALE_REVISION')
