@@ -8,21 +8,26 @@ import { AppNav } from "./app-nav";
 import { LogicalDayNotice, LogicalDayProvider } from "./logical-day-provider";
 import { PendingRouteNotice } from "./pending-route-notice";
 import { FeedPendingNotice } from "./feed-pending-notice";
+import { ResearchPendingNotice } from "./research-pending-notice";
 import { PendingProvider } from "./pending-provider";
 import { CaptureProvider } from "@/features/capture/use-text-capture";
 import { FeedPendingProvider } from "@/features/discover/feed-pending-provider";
+import { ResearchPendingProvider } from "@/features/research/research-provider";
 import { CaptureSheet } from "@/features/capture/capture-sheet";
 import { WorkspaceDateChip } from "./workspace-date-chip";
+import { workspaceCapabilities } from "@/lib/research-availability";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const today = getRequestLogicalDate();
+  const capabilities = workspaceCapabilities();
   const discoverEnabled =
-    process.env.FARM_FEED_ENABLED === "1" && Boolean(process.env.FARM_CORE_BASE_URL);
+    (capabilities.feedEnabled || capabilities.researchReadable) && Boolean(process.env.FARM_CORE_BASE_URL);
 
   return (
     <LogicalDayProvider initialDate={today}>
     <PendingProvider>
     <FeedPendingProvider>
+    <ResearchPendingProvider>
     <CaptureProvider>
     <div className="farm-app min-h-screen font-sans antialiased">
       <header className="farm-header sticky top-0 z-20">
@@ -60,6 +65,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <main className="mx-auto w-full max-w-3xl px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 lg:max-w-[960px] lg:pb-20 lg:pt-7 lg:px-8">
         <LogicalDayNotice />
         <FeedPendingNotice />
+        <ResearchPendingNotice />
         <PendingRouteNotice />
         {children}
       </main>
@@ -69,6 +75,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
       <AppNav variant="mobile" discoverEnabled={discoverEnabled} />
     </div>
     </CaptureProvider>
+    </ResearchPendingProvider>
     </FeedPendingProvider>
     </PendingProvider>
     </LogicalDayProvider>
