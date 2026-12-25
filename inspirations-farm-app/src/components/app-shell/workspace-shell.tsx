@@ -14,6 +14,8 @@ import { WorkspaceDateChip } from "./workspace-date-chip";
 
 export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const today = getRequestLogicalDate();
+  const discoverEnabled =
+    process.env.FARM_FEED_ENABLED === "1" && Boolean(process.env.FARM_CORE_BASE_URL);
 
   return (
     <LogicalDayProvider initialDate={today}>
@@ -50,7 +52,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <AppNav variant="desktop" />
+      <AppNav variant="desktop" discoverEnabled={discoverEnabled} />
 
       <main className="mx-auto w-full max-w-3xl px-4 pb-[calc(9rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 lg:max-w-[960px] lg:pb-20 lg:pt-7 lg:px-8">
         <LogicalDayNotice />
@@ -60,7 +62,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
       <CaptureSheet />
       <ToastContainer />
-      <AppNav variant="mobile" />
+      <AppNav variant="mobile" discoverEnabled={discoverEnabled} />
     </div>
     </CaptureProvider>
     </PendingProvider>

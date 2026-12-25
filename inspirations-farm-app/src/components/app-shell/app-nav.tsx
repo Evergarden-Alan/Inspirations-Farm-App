@@ -4,15 +4,17 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   CalendarDays,
+  Compass,
   Lightbulb,
   NotebookPen,
   type LucideIcon,
 } from "lucide-react";
 
-import { WORKSPACE_NAV, type WorkspaceIconId } from "./navigation-config";
+import { workspaceNav, type WorkspaceIconId, type WorkspaceNavItem } from "./navigation-config";
 
 const ICONS: Record<WorkspaceIconId, LucideIcon> = {
   calendar: CalendarDays,
+  compass: Compass,
   lightbulb: Lightbulb,
   notebook: NotebookPen,
 };
@@ -21,10 +23,11 @@ function isActive(pathname: string, href: WorkspaceNavItemHref) {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 }
 
-type WorkspaceNavItemHref = (typeof WORKSPACE_NAV)[number]["href"];
+type WorkspaceNavItemHref = WorkspaceNavItem["href"];
 
-export function AppNav({ variant }: { variant: "desktop" | "mobile" }) {
+export function AppNav({ variant, discoverEnabled = false }: { variant: "desktop" | "mobile"; discoverEnabled?: boolean }) {
   const pathname = usePathname();
+  const items = workspaceNav(discoverEnabled);
 
   if (variant === "desktop") {
     return (
@@ -33,7 +36,7 @@ export function AppNav({ variant }: { variant: "desktop" | "mobile" }) {
           aria-label="工作区导航"
           className="mx-auto flex max-w-[1280px] items-center gap-1 px-4 sm:px-6 lg:px-8"
         >
-          {WORKSPACE_NAV.map(({ href, label, icon: Icon }) => {
+          {items.map(({ href, label, icon: Icon }) => {
             const active = isActive(pathname, href);
             const Glyph = ICONS[Icon];
             return (
@@ -70,7 +73,7 @@ export function AppNav({ variant }: { variant: "desktop" | "mobile" }) {
       style={{ bottom: "calc(0.75rem + env(safe-area-inset-bottom))" }}
     >
       <div className="flex p-1.5">
-        {WORKSPACE_NAV.map(({ href, label, icon: Icon }) => {
+        {items.map(({ href, label, icon: Icon }) => {
           const active = isActive(pathname, href);
           const Glyph = ICONS[Icon];
           return (
