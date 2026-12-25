@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from .schedule import expand
 from .schedule_reader import connect_reader, load_versions, load_exceptions
 from .schedule_tx import commit_once, Conflict
-from .today import day_of, validate as validate_day
+from .today import TZ, day_of, validate as validate_day
 
 class ValidationError(ValueError):
     pass
@@ -179,34 +179,98 @@ def _rule_for(command, versions):
         rule['enabled'] = False
     return dict(rule)
 
-def _affected_exceptions(exceptions, rule_id, effective_from, rule):
+def _active_rule_for(versions, rule_id, day):
+    applicable = [v for v in versions if v['ruleId'] == rule_id and v['effectiveFrom'] <= day]
+    if not applicable:
+        return None
+    return max(applicable, key=lambda v: (v['effectiveFrom'], v.get('ruleVersion', 0)))
+
+
+def _rule_applies(rule, day, slot_id):
+    if rule is None or not rule.get('enabled'):
+        return False
+    if rule['effectiveFrom'] > day:
+        return False
+    if rule.get('effectiveUntil') is not None and day > rule['effectiveUntil']:
+        return False
+    if date.fromisoformat(day).isoweekday() not in rule['weekdays']:
+        return False
+    return any(slot['slotId'] == slot_id for slot in rule['slots'])
+
+
+def _affected_exceptions(old_versions, new_versions, exceptions, rule_id, effective_from):
     affected = []
-    active_slots = {s['slotId'] for s in rule['slots']} if rule['enabled'] else set()
-    active_weekdays = set(rule['weekdays']) if rule['enabled'] else set()
-    for (rid, day, slot_id), row in exceptions.items():
+    for (rid, day, slot_id), row in sorted(exceptions.items()):
         if rid != rule_id or day < effective_from:
             continue
-        weekday = date.fromisoformat(day).isoweekday()
-        within_range = rule['effectiveUntil'] is None or day <= rule['effectiveUntil']
-        still_effective = (
-            row['action'] == 'override'
-            and slot_id in active_slots
-            and within_range
-            and weekday in active_weekdays
-        )
-        if not still_effective:
-            affected.append({'ruleId': rid, 'localStartDate': day, 'slotId': slot_id, 'action': row['action']})
+        before_rule = _active_rule_for(old_versions, rid, day)
+        after_rule = _active_rule_for(new_versions, rid, day)
+        before = _rule_applies(before_rule, day, slot_id)
+        after = _rule_applies(after_rule, day, slot_id)
+        if before == after:
+            continue
+        affected.append({
+            'ruleId': rid,
+            'localStartDate': day,
+            'slotId': slot_id,
+            'action': row['action'],
+            'state': 'suspended' if before else 'reactivated',
+        })
     return affected
+
+
+def _rule_for(command, versions):
+    """Resolve the rule version a create/revise/disable command produces."""
+    rule = command.get('rule')
+    action = command['action']
+    if rule is None:
+        rid = command['ruleId']
+        candidates = [v for v in versions if v['ruleId'] == rid]
+        if not candidates:
+            raise Conflict('RULE_NOT_FOUND')
+        latest = max(candidates, key=lambda v: (v['effectiveFrom'], v['ruleVersion']))
+        rule = dict(latest)
+        rule.pop('ruleVersion', None)
+        rule['effectiveFrom'] = command['effectiveFrom']
+        rule['enabled'] = False
+    return dict(rule)
+
+
+def _versions_with_change(action, versions, rule):
+    if action == 'create':
+        return list(versions) + [dict(rule, ruleVersion=999)]
+    if action in ('revise', 'disable'):
+        kept = [v for v in versions
+                if not (v['ruleId'] == rule['ruleId'] and v['effectiveFrom'] == rule['effectiveFrom'])]
+        added = dict(rule, ruleVersion=999)
+        if action == 'disable':
+            added['enabled'] = False
+        return kept + [added]
+    return list(versions)
+
+
+def _exceptions_with_change(action, exceptions, command):
+    result = dict(exceptions)
+    if action in ('cancel', 'override', 'restore'):
+        key = (command['ruleId'], command['localStartDate'], command['slotId'])
+        if action == 'cancel':
+            result[key] = {'action': 'cancel'}
+        elif action == 'override':
+            result[key] = {'action': 'override', 'slot': command['slot']}
+        else:
+            result.pop(key, None)
+    return result
+
 
 def _slot_start(rule, day, slot):
     return datetime.fromisoformat(day + 'T' + slot['start'] + ':00+08:00')
 
-def _resolve_instance(db, rule_id, local_day, slot_id, versions, exceptions):
+
+def _resolve_instance(rule_id, local_day, slot_id, versions):
     """Verify the referenced instance exists in the current projection."""
-    applicable = [v for v in versions if v['ruleId'] == rule_id and v['effectiveFrom'] <= local_day]
-    if not applicable:
+    rule = _active_rule_for(versions, rule_id, local_day)
+    if rule is None:
         raise Conflict('TARGET_MISSING')
-    rule = max(applicable, key=lambda v: (v['effectiveFrom'], v['ruleVersion']))
     if not rule['enabled']:
         raise Conflict('TARGET_MISSING')
     if date.fromisoformat(local_day).isoweekday() not in rule['weekdays']:
@@ -216,27 +280,128 @@ def _resolve_instance(db, rule_id, local_day, slot_id, versions, exceptions):
     slot = next((s for s in rule['slots'] if s['slotId'] == slot_id), None)
     if slot is None:
         raise Conflict('TARGET_MISSING')
-    current = exceptions.get((rule_id, local_day, slot_id))
-    return rule, slot, current
+    return rule, slot
 
-def _check_not_started(now, rule, local_day, slot):
-    start = _slot_start(rule, local_day, slot)
+
+def _check_not_started(now, start):
     if start <= now:
         raise Conflict('SLOT_STARTED')
 
-def _future_version_exists(db, rule_id, effective_from):
-    row = db.execute(
-        'SELECT 1 FROM schedule_rule WHERE rule_id=? AND effective_from>? LIMIT 1',
-        (rule_id, effective_from)).fetchone()
-    return row is not None
+
+def _future_version_exists(versions, rule_id, effective_from):
+    return any(v['ruleId'] == rule_id and v['effectiveFrom'] > effective_from for v in versions)
+
+
+def _local_now(now):
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        raise ValidationError('naive_now')
+    return now.astimezone(TZ)
+
+
+def _rule_history_started(rule_id, effective_from, now_local, old_versions, new_versions, exceptions):
+    today = now_local.date()
+    today_s = today.isoformat()
+    if effective_from > today_s:
+        return False
+    ef = date.fromisoformat(effective_from)
+    earliest = max(ef, today - timedelta(days=7))
+    days = set()
+    cursor = earliest
+    while cursor <= today + timedelta(days=1):
+        days.add(cursor.isoformat())
+        cursor += timedelta(days=1)
+    for offset in (0, 1, 7):
+        d = ef + timedelta(days=offset)
+        if d <= today + timedelta(days=1):
+            days.add(d.isoformat())
+    for day in sorted(days):
+        for versions in (old_versions, new_versions):
+            try:
+                rows = expand(day, versions, exceptions)
+            except ValueError:
+                continue
+            for row in rows:
+                if row['ruleId'] != rule_id or row['localStartDate'] < effective_from:
+                    continue
+                if datetime.fromisoformat(row['startsAt']) <= now_local:
+                    return True
+    return False
+
+
+def _judge_command(command, old_versions, exceptions, now_local, require_confirm=True):
+    """Pure before/after judgement used by preview and the write transaction."""
+    action = command['action']
+    old = list(old_versions)
+    new = old
+    affected = []
+    if action in ('create', 'revise', 'disable'):
+        rule = _rule_for(command, old)
+        new = _versions_with_change(action, old, rule)
+        if action in ('revise', 'disable'):
+            if _rule_history_started(rule['ruleId'], rule['effectiveFrom'], now_local, old, new, exceptions):
+                raise Conflict('SLOT_STARTED')
+            affected = _affected_exceptions(old, new, exceptions, rule['ruleId'], rule['effectiveFrom'])
+            if require_confirm and affected and command.get('confirmAffected') is not True:
+                raise Conflict('AFFECTED_EXCEPTIONS_REQUIRE_CONFIRM')
+        return rule, affected
+    rule_id, local_day, slot_id = command['ruleId'], command['localStartDate'], command['slotId']
+    current = exceptions.get((rule_id, local_day, slot_id))
+    base_rule, base_slot = _resolve_instance(rule_id, local_day, slot_id, old)
+    if action == 'cancel':
+        if current and current['action'] == 'cancel':
+            raise Conflict('TARGET_MISSING')
+        effective_slot = current['slot'] if current and current['action'] == 'override' else base_slot
+        _check_not_started(now_local, _slot_start(base_rule, local_day, effective_slot))
+    elif action == 'override':
+        effective_slot = current['slot'] if current and current['action'] == 'override' else base_slot
+        _check_not_started(now_local, _slot_start(base_rule, local_day, effective_slot))
+        _check_not_started(now_local, _slot_start(base_rule, local_day, command['slot']))
+    elif action == 'restore':
+        if current is None or current['action'] not in ('cancel', 'override'):
+            raise Conflict('TARGET_MISSING')
+        if current['action'] == 'override':
+            _check_not_started(now_local, _slot_start(base_rule, local_day, current['slot']))
+        _check_not_started(now_local, _slot_start(base_rule, local_day, base_slot))
+    return None, []
+
+
+def _next_day(day):
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+
+
+def _capacity_candidates(versions, exceptions):
+    boundaries = set()
+    for v in versions:
+        boundaries.add(v['effectiveFrom'])
+        if v.get('effectiveUntil') is not None:
+            boundaries.add(_next_day(v['effectiveUntil']))
+    for (_rid, day, _slot) in exceptions:
+        boundaries.add(day)
+        boundaries.add(_next_day(day))
+    days = set()
+    for boundary in boundaries:
+        base = date.fromisoformat(boundary)
+        for offset in range(-1, 8):
+            days.add((base + timedelta(days=offset)).isoformat())
+    return sorted(days)
+
+
+def _validate_capacity(versions, exceptions):
+    for day in _capacity_candidates(versions, exceptions):
+        try:
+            expand(day, versions, exceptions)
+        except ValueError as err:
+            raise Conflict('CAPACITY_EXCEEDED') from err
+
 
 def _mutate_for(command, now):
     action = command['action']
+    now_local = _local_now(now)
     def mutate(db):
+        versions = _active_versions(db)
+        exceptions = _exceptions(db)
         if action in ('create', 'revise', 'disable'):
-            versions = _active_versions(db)
-            exceptions = _exceptions(db)
-            rule = _rule_for(command, versions)
+            rule, _affected = _judge_command(command, versions, exceptions, now_local)
             rid = rule['ruleId']
             exists = db.execute('SELECT 1 FROM schedule_rule WHERE rule_id=?', (rid,)).fetchone()
             if action == 'create' and exists:
@@ -244,27 +409,19 @@ def _mutate_for(command, now):
             if action in ('revise', 'disable') and not exists:
                 raise Conflict('RULE_NOT_FOUND')
             if action in ('revise', 'disable'):
-                if _future_version_exists(db, rid, rule['effectiveFrom']):
+                if _future_version_exists(versions, rid, rule['effectiveFrom']):
                     raise Conflict('FUTURE_VERSION_EXISTS')
                 if action == 'disable' and rule['effectiveFrom'] < command.get('effectiveFrom', rule['effectiveFrom']):
                     raise Conflict('STALE_REVISION')
-                affected = _affected_exceptions(exceptions, rid, rule['effectiveFrom'], rule)
-                if affected and command.get('confirmAffected') is not True:
-                    raise Conflict('AFFECTED_EXCEPTIONS_REQUIRE_CONFIRM')
             version = db.execute(
                 'SELECT COALESCE(MAX(version),0)+1 FROM schedule_rule WHERE rule_id=?', (rid,)).fetchone()[0]
             body = json.dumps(rule, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             db.execute('INSERT INTO schedule_rule VALUES (?,?,?,?)', (rid, version, rule['effectiveFrom'], body))
             return rid
-        versions = _active_versions(db)
-        exceptions = _exceptions(db)
+        _judge_command(command, versions, exceptions, now_local)
         rule_id, local_day, slot_id = command['ruleId'], command['localStartDate'], command['slotId']
         current = exceptions.get((rule_id, local_day, slot_id))
         if action == 'cancel':
-            if current and current['action'] == 'cancel':
-                raise Conflict('TARGET_MISSING')
-            rule, slot, _ = _resolve_instance(db, rule_id, local_day, slot_id, versions, exceptions)
-            _check_not_started(now, rule, local_day, slot)
             origin = current.get('originVersion') if current else None
             if origin is None:
                 origin = max(v['ruleVersion'] for v in versions
@@ -273,8 +430,6 @@ def _mutate_for(command, now):
                        (rule_id, local_day, slot_id, 'cancel', None, origin))
             return rule_id
         if action == 'override':
-            rule, slot, _ = _resolve_instance(db, rule_id, local_day, slot_id, versions, exceptions)
-            _check_not_started(now, rule, local_day, slot)
             payload = json.dumps(command['slot'], ensure_ascii=False, sort_keys=True, separators=(',', ':'))
             if current is None:
                 origin = max(v['ruleVersion'] for v in versions
@@ -287,13 +442,12 @@ def _mutate_for(command, now):
                     ('override', payload, rule_id, local_day, slot_id))
             return rule_id
         if action == 'restore':
-            if current is None or current['action'] not in ('cancel', 'override'):
-                raise Conflict('TARGET_MISSING')
             db.execute('DELETE FROM schedule_exception WHERE rule_id=? AND local_day=? AND slot_id=?',
                        (rule_id, local_day, slot_id))
             return rule_id
         raise Conflict('UNKNOWN_ACTION')
     return mutate
+
 
 def _wrap_mutate(mutate):
     def wrapped(db):
@@ -302,73 +456,28 @@ def _wrap_mutate(mutate):
         return rid
     return wrapped
 
-def _projection_dates(command, rule):
-    if command['action'] in ('create', 'revise', 'disable'):
-        base = date.fromisoformat(rule['effectiveFrom'])
-    else:
-        base = date.fromisoformat(command['localStartDate'])
-    out = []
-    for offset in range(-1, 2):
-        d = base + timedelta(days=offset)
-        out.append(d.isoformat())
-    # Cross-midnight instances starting on the target also project into the next logical day.
-    out.append((base + timedelta(days=2)).isoformat())
-    return sorted(set(out))
 
 def _verify_projection_for(command):
     def verify(db):
         versions = _active_versions(db)
         exceptions = _exceptions(db)
-        if command['action'] in ('create', 'revise', 'disable'):
-            rule = command.get('rule') or _rule_for(command, versions)
-            target = rule['effectiveFrom']
-        else:
-            rule = None
-            target = command['localStartDate']
-        base = date.fromisoformat(target)
-        days = sorted({(base + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1, 2)})
-        for day in days:
-            rows = expand(day, versions, exceptions)
-            validate_day(day, dict(date=day, revision='preview', coverage='complete', slots=rows))
+        _validate_capacity(versions, exceptions)
     return verify
+
 
 def preview(root, command, now):
     validated = validate_command(command)
+    now_local = _local_now(now)
     with connect_reader(root) as db:
         rev = db.execute('SELECT rev FROM schedule_state WHERE singleton=1').fetchone()[0]
         versions = _active_versions(db)
         exceptions = _exceptions(db)
-        rule = validated.get('rule')
         action = validated['action']
-        if action in ('create', 'revise', 'disable') and rule is None:
-            base_rule = _rule_for(validated, versions)
-            rule = dict(base_rule, ruleVersion=999, enabled=False)
-        if rule is not None:
-            if action == 'create':
-                versions = versions + [dict(rule, ruleVersion=999)]
-            elif action == 'revise':
-                versions = [v for v in versions
-                            if not (v['ruleId'] == rule['ruleId'] and v['effectiveFrom'] == rule['effectiveFrom'])]
-                versions = versions + [dict(rule, ruleVersion=999)]
-            elif action == 'disable':
-                versions = [v for v in versions
-                            if not (v['ruleId'] == rule['ruleId'] and v['effectiveFrom'] == rule['effectiveFrom'])]
-                versions = versions + [dict(rule, ruleVersion=999, enabled=False)]
-        else:
-            key = (validated['ruleId'], validated['localStartDate'], validated['slotId'])
-            if action == 'cancel':
-                exceptions[key] = {'action': 'cancel'}
-            elif action == 'override':
-                exceptions[key] = {'action': 'override', 'slot': validated['slot']}
-            elif action == 'restore':
-                exceptions.pop(key, None)
-        if action in ('create', 'revise', 'disable'):
-            base = rule['effectiveFrom']
-            affected = _affected_exceptions(exceptions, rule['ruleId'], rule['effectiveFrom'], rule) \
-                if action in ('revise', 'disable') and action != 'create' else []
-        else:
-            base = validated['localStartDate']
-            affected = []
+        rule, affected = _judge_command(validated, versions, exceptions, now_local, require_confirm=False)
+        new_versions = _versions_with_change(action, versions, rule) if rule is not None else versions
+        new_exceptions = _exceptions_with_change(action, exceptions, validated)
+        _validate_capacity(new_versions, new_exceptions)
+        base = rule['effectiveFrom'] if rule is not None else validated['localStartDate']
         start_day = date.fromisoformat(base)
         days = []
         for offset in range(7):
@@ -376,7 +485,7 @@ def preview(root, command, now):
             collected = {}
             for logical_offset in (-1, 0):
                 logical_day = (start_day + timedelta(days=offset + logical_offset)).isoformat()
-                for row in expand(logical_day, versions, exceptions):
+                for row in expand(logical_day, new_versions, new_exceptions):
                     if row['localStartDate'] != calendar_day:
                         continue
                     key = (row['ruleId'], row['localStartDate'], row['slotId'])

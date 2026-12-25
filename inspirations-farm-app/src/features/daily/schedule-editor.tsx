@@ -7,6 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/app-shell/toast";
 import { useLogicalDay } from "@/components/app-shell/logical-day-provider";
+import { getBeijingDateString } from "@/lib/beijing-time";
+import {
+  defaultDisableEffectiveDate,
+  defaultRuleEffectiveDate,
+  hasStartedSlotToday,
+  suggestionAfterStarted,
+} from "./schedule-effective";
 import { useModalFocus } from "@/lib/modal-focus";
 import {
   getScheduleOperation,
@@ -40,7 +47,7 @@ interface PreviewDay {
 interface PreviewState {
   baseRevision: string;
   days: PreviewDay[];
-  affected: Array<{ ruleId: string; localStartDate: string; slotId: string; action: string }>;
+  affected: Array<{ ruleId: string; localStartDate: string; slotId: string; action: string; state?: string }>;
   signature: string;
   action: string;
 }
@@ -66,6 +73,7 @@ const ERROR_LABEL: Record<string, string> = {
   OPERATION_ID_CONFLICT: "操作编号冲突，请核对原操作",
   INVALID_COMMAND: "输入不符合要求，请检查后重试",
   RULE_MISMATCH: "规则不匹配，请重新读取",
+  CAPACITY_EXCEEDED: "该规则会让某一天的固定安排超过 128 条，无法保存",
 };
 
 function errorText(code: string | undefined, fallback: string): string {
@@ -79,6 +87,22 @@ function newId(): string {
 
 function sameOriginRequest(url: string, init?: RequestInit) {
   return fetch(url, { ...init, credentials: "same-origin" });
+}
+
+function currentTimeMs(): number {
+  return Date.now();
+}
+
+function expandSlotsStarted(
+  rule: ScheduleRule & { ruleVersion?: number },
+  today: string,
+): Array<{ startsAt: string }> {
+  if (!rule.enabled) return [];
+  if (rule.effectiveFrom > today) return [];
+  if (rule.effectiveUntil !== null && today > rule.effectiveUntil) return [];
+  const weekday = new Date(`${today}T12:00:00+08:00`).getUTCDay() || 7;
+  if (!rule.weekdays.includes(weekday)) return [];
+  return rule.slots.map((slot) => ({ startsAt: `${today}T${slot.start}:00+08:00` }));
 }
 
 function localTime(iso: string): string {
@@ -101,13 +125,20 @@ export function ScheduleEditor({
   onChanged?: () => void;
 }) {
   const { viewDate } = useLogicalDay();
+  const [today, setToday] = useState(() => getBeijingDateString());
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(getBeijingDateString()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const registry = useSchedulePendingRegistry();
   const pendingRecords = useSchedulePending();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"create" | "revise" | "disable" | "manage">("create");
   const [name, setName] = useState("");
   const [weekdays, setWeekdays] = useState<number[]>([]);
-  const [effectiveFrom, setEffectiveFrom] = useState(viewDate);
+  const [effectiveFrom, setEffectiveFrom] = useState(today);
+  const [disableEffectiveFrom, setDisableEffectiveFrom] = useState(today);
+  const [slotsStartedToday, setSlotsStartedToday] = useState(false);
   const [effectiveUntil, setEffectiveUntil] = useState("");
   const [slots, setSlots] = useState<EditableSlot[]>([
     { slotId: newId(), title: "", start: "10:00", end: "", endDayOffset: 0, hasEnd: false },
@@ -163,6 +194,12 @@ export function ScheduleEditor({
         budgetMs: 2500,
       });
       setManagement(data);
+      const started = hasStartedSlotToday(
+        (data.rules ?? []).flatMap((rule) => expandSlotsStarted(rule, today)),
+        today,
+        currentTimeMs(),
+      );
+      setSlotsStartedToday(started);
     } catch {
       setManagementError("暂时无法读取已有固定安排");
     }
@@ -172,7 +209,12 @@ export function ScheduleEditor({
     setMode("create");
     setName("");
     setWeekdays([]);
-    setEffectiveFrom(viewDate);
+    setEffectiveFrom(defaultRuleEffectiveDate({
+      today,
+      ruleEffectiveFrom: today,
+      hasStartedToday: slotsStartedToday,
+    }));
+    setDisableEffectiveFrom(defaultDisableEffectiveDate({ today, hasStartedToday: slotsStartedToday }));
     setEffectiveUntil("");
     setSlots([{ slotId: newId(), title: "", start: "10:00", end: "", endDayOffset: 0, hasEnd: false }]);
     setRuleId(newId());
@@ -190,7 +232,12 @@ export function ScheduleEditor({
     setRuleId(rule.ruleId);
     setName(rule.name);
     setWeekdays(rule.weekdays);
-    setEffectiveFrom(rule.effectiveFrom);
+    setEffectiveFrom(defaultRuleEffectiveDate({
+      today,
+      ruleEffectiveFrom: rule.effectiveFrom,
+      hasStartedToday: slotsStartedToday,
+    }));
+    setDisableEffectiveFrom(defaultDisableEffectiveDate({ today, hasStartedToday: slotsStartedToday }));
     setEffectiveUntil(rule.effectiveUntil ?? "");
     setSlots(rule.slots.map((slot) => ({
       slotId: slot.slotId,
@@ -259,9 +306,9 @@ export function ScheduleEditor({
         confirmed: true,
         action: "disable",
         ruleId: disableRuleId,
-        effectiveFrom: viewDate,
+        effectiveFrom: disableEffectiveFrom,
       };
-      signature = signatureFor({ action: "disable", ruleId: disableRuleId, baseRevision: rev, effectiveFrom: viewDate });
+      signature = signatureFor({ action: "disable", ruleId: disableRuleId, baseRevision: rev, effectiveFrom: disableEffectiveFrom });
     } else {
       const rule = commandRule();
       const validation = validateLocal(rule, action);
@@ -292,7 +339,7 @@ export function ScheduleEditor({
         setPreview(null);
         return;
       }
-      const previewData = res.data.preview as { days?: PreviewDay[]; affected?: Array<{ ruleId: string; localStartDate: string; slotId: string; action: string }> };
+      const previewData = res.data.preview as { days?: PreviewDay[]; affected?: Array<{ ruleId: string; localStartDate: string; slotId: string; action: string; state?: string }> };
       const days = (previewData.days ?? []).map((day) => (Array.isArray(day) ? { rows: day } : day));
       if (action !== "disable" && days.every((day) => day.rows.length === 0)) {
         setError("未来 7 个日历日没有匹配的实例，请检查适用星期与日期");
@@ -403,7 +450,7 @@ export function ScheduleEditor({
       confirmed: true,
       action: "disable",
       ruleId,
-      effectiveFrom: viewDate,
+      effectiveFrom: disableEffectiveFrom,
     };
     if (preview.affected.length > 0) {
       if (!confirmAffected) {
@@ -462,7 +509,7 @@ export function ScheduleEditor({
   })();
   const previewStale = preview !== null && preview.signature !== (
     mode === "disable"
-      ? signatureFor({ action: "disable", ruleId, baseRevision: management?.revision ?? "s0", effectiveFrom: viewDate })
+      ? signatureFor({ action: "disable", ruleId, baseRevision: management?.revision ?? "s0", effectiveFrom: disableEffectiveFrom })
       : signatureFor({ action: mode, rule: commandRule(), baseRevision: management?.revision ?? "s0" })
   );
 
@@ -533,14 +580,24 @@ export function ScheduleEditor({
         </fieldset>
         <div className="mt-3 grid grid-cols-2 gap-3">
           <label className="text-xs text-[var(--farm-muted)]">
-            开始日期
+            {mode === "disable" ? "生效日期（停用从该日起）" : "开始日期（生效日）"}
             <Input
               type="date"
-              value={effectiveFrom}
-              disabled={!canWrite || mode === "disable"}
-              onChange={(event) => { setEffectiveFrom(event.target.value); touch(); }}
+              aria-label={mode === "disable" ? "停用生效日期" : "规则开始日期"}
+              value={mode === "disable" ? disableEffectiveFrom : effectiveFrom}
+              disabled={!canWrite}
+              onChange={(event) => {
+                if (mode === "disable") setDisableEffectiveFrom(event.target.value);
+                else setEffectiveFrom(event.target.value);
+                touch();
+              }}
               className="farm-input mt-1 h-11"
             />
+            {(mode === "disable" ? disableEffectiveFrom : effectiveFrom) <= today && slotsStartedToday && (
+              <span className="mt-1 block text-[11px] text-[var(--farm-warning)]">
+                今天已有开始的节点；建议从 {suggestionAfterStarted(mode === "disable" ? disableEffectiveFrom : effectiveFrom, today)} 起生效。
+              </span>
+            )}
           </label>
           <label className="text-xs text-[var(--farm-muted)]">
             结束日期（可选）
@@ -675,7 +732,7 @@ export function ScheduleEditor({
           <div className="mt-3 rounded-xl border border-[var(--farm-line)] p-3 text-xs text-[var(--farm-ink)]">
             <p className="font-semibold">未来 7 个日历日预览（北京时间）</p>
             {preview.action === "disable" ? (
-              <p className="mt-1 text-[var(--farm-muted)]">停用后从 {viewDate} 起不再展开该规则的节点。</p>
+              <p className="mt-1 text-[var(--farm-muted)]">停用后从 {disableEffectiveFrom} 起不再展开该规则的节点。</p>
             ) : (
               <ul className="mt-1 space-y-1">
                 {preview.days.map((day, index) => {
@@ -695,11 +752,12 @@ export function ScheduleEditor({
             )}
             {preview.affected.length > 0 && (
               <div className="mt-2 rounded-xl bg-[var(--farm-warning-bg)] p-2 text-[var(--farm-warning)]">
-                <p>此变更会影响 {preview.affected.length} 个已有单日例外（暂不适用，但不删除）：</p>
+                <p>此变更会影响 {preview.affected.length} 个已有单日例外（不会删除，确认后保存）：</p>
                 <ul className="mt-1 space-y-0.5">
                   {preview.affected.map((item) => (
                     <li key={`${item.ruleId}:${item.localStartDate}:${item.slotId}`}>
-                      {item.localStartDate} · {item.slotId} · {item.action === "cancel" ? "已取消" : "已调整"}
+                      {item.localStartDate} · {item.slotId} · {item.action === "cancel" ? "已取消" : "已调整"} ·{" "}
+                      {item.state === "reactivated" ? "重新生效" : "暂不适用"}
                     </li>
                   ))}
                 </ul>
