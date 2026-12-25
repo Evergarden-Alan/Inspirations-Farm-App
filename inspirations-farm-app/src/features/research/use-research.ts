@@ -170,7 +170,6 @@ export function useResearchDetail(
       if (code === "SNAPSHOT_CHANGED") {
         setErrorCode("SNAPSHOT_CHANGED");
         onStaleRef.current();
-        setTimeout(() => { void loadRef.current?.(targetWid, targetVid, null, true); }, 0);
         return;
       }
       if (!keep || detailRef.current?.work.wid !== targetWid) {

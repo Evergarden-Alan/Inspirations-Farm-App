@@ -10,14 +10,16 @@ test.beforeEach(async ({ page }) => {
 test("research navigation: only research enabled shows discover and defaults to research", async ({ page }) => {
   test.skip(MODE !== "enabled" && MODE !== "readonly", "requires research enabled");
   await login(page);
-  await page.goto("/");
-  const nav = page.getByRole("navigation", { name: "工作区导航" });
-  await expect(nav.getByRole("link")).toHaveText(["今日", "探索", "灵感池", "杂记"]);
-  // No research API request on today.
+  // Subscribe BEFORE first navigation so the today page is proven to make zero research requests.
   const researchRequests: string[] = [];
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.startsWith("/api/research")) researchRequests.push(r.url());
   });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  const nav = page.getByRole("navigation", { name: "工作区导航" });
+  await expect(nav.getByRole("link")).toHaveText(["今日", "探索", "灵感池", "杂记"]);
+  expect(researchRequests).toEqual([]);
   await page.goto("/discover");
   await expect(page.getByRole("heading", { name: "林间科研简报" })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("button", { name: /收藏「Working Memory and Proof Search」/ })).toBeVisible({ timeout: 20_000 });

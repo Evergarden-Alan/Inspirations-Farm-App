@@ -84,3 +84,11 @@ test("disabled deep link renders unavailable without write traffic", () => {
   assert.equal(off.researchWrite, false);
   assert.equal(resolveDiscoverSection({ ...off, feed: true, discoverEnabled: true }, "research"), null);
 });
+
+test("feed pending notice stays visible outside the jobs section", async () => {
+  const { feedPendingNoticeVisible } = await import("../src/features/discover/pending-visibility.ts");
+  assert.equal(feedPendingNoticeVisible("/", null), true);
+  assert.equal(feedPendingNoticeVisible("/discover", null), false);
+  assert.equal(feedPendingNoticeVisible("/discover", "jobs"), false);
+  assert.equal(feedPendingNoticeVisible("/discover", "research"), true);
+});
