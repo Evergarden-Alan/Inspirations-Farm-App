@@ -1,6 +1,6 @@
 # Inspirations Farm V2｜合并建设计划
 
-2026-12-24 · 规划基线 `main@e382b30` · **A1a/b 与 M01–M04 已本地提交；[Core-0a 本地验证](2026-12-24-core0a-verification.md)已记录，先复核再进入 0b。B1b 仅完成设计；不放行生产。**
+2026-12-25 · 设计基线 `main@165fccb` · **[Core-0b](2026-12-25-core0b-verification.md)、[A1c 与 B1b](2026-12-25-a1c-b1b-verification.md) 已本地实施，A1c T6 部分通过。B1c 已选个性化简报 + 独立意图，见 [交互原型](prototypes/b1c-discover.html)，尚未放行产品实施或生产。**
 
 这轮交付包括 **2026-12-07 安全与数据一致性方案的全部 S0–S4**，以及 A 日常工作台、B 信息中心、C 成长伙伴的首版。不是先发布新功能，再另找时间加固。旧方案的「阶段 0」与 V2 的「第一天」是两套编号，不可互相替代。
 
@@ -8,9 +8,10 @@
 
 | 阅读者 | 入口 | 要做的决定 |
 |---|---|---|
-| 当前开发入口 | [11 产品实施总路线](11-product-roadmap.md) · [移动端复验](2026-12-24-a1-mobile-recheck.md) | 保留 A1a/b 成果，U1/U2 上线前补齐；B1 系列暂停 |
-| Core-0b | [19 运行时决策](19-core0b-design.md) · [20 K1–K4 计划](20-core0b-plan.md) | 0a 正式验收后做隔离只读接入，K3 须单独批准 |
-| A1c | [21 规则设计](21-a1c-design.md) · [22 T1–T6 计划](22-a1c-plan.md) | 0b 后再做规则与时间轴，合并验证 K5/V09，不自动发布 |
+| 当前开发入口 | [11 产品实施总路线](11-product-roadmap.md) · [移动端复验](2026-12-24-a1-mobile-recheck.md) | 保留既有成果，B1c 后联合独立复核 |
+| B1c 探索 | [25 需求与原型](25-b1c-experience.md) · [26 正式设计](26-b1c-design.md) · [27 代码计划](27-b1c-plan.md) | 先看 [手机](prototypes/b1c-mobile.png) / [桌面](prototypes/b1c-desktop.png)，确认只读导航与候选 v4 写入范围 |
+| Core-0b | [19 运行时决策](19-core0b-design.md) · [20 K1–K4 计划](20-core0b-plan.md) | K1–K4 本地自测，非远程开通 |
+| A1c | [21 规则设计](21-a1c-design.md) · [22 T1–T6 计划](22-a1c-plan.md) | 已本地实施，待合并复核 K5/V09 |
 | A1a 实施者 | [17 章节投影、下一步与 D 主题](17-a1a-today-plan.md) | [实施记录](2026-12-24-a1a-verification.md)，不接后台 |
 | A1b 实施者 | [18 全局快速文字捕获](18-a1b-capture-plan.md) | 见 [A1b 验证](2026-12-24-a1b-verification.md)；U1/U2 与真机另验 |
 | A1 视觉定案 | [13 D 规格](13-a1-visual-review.md) · [交互原型](prototypes/a1-today.html) · [效果图](prototypes/d-today.png) | D：田园主界面、手账密度、定时或手动暗色静心。只实现一套界面 |
@@ -25,7 +26,7 @@
 | 产品与 AI 开发者 | [交互与智能行为](06-experience.md) | 跟随实例验证页面、记忆、推荐和权限状态 |
 | 环境记录 | [原 S0 启动核对单](07-s0-handoff.md) | 只查历史，不重新初始化 |
 | 信息流开发者 | [B1a 纯数据导入计划](08-b1a-import-plan.md) | 本地已通过合成测试，接入生产任务另审 |
-| B1b 岗位批次 | [23 正式数据设计](23-b1b-data-design.md) · [24 J0–J7 代码级实施计划](24-b1b-implementation-plan.md) | 合成数据演练；A1c 联合验收后另批，候选 v2→v3 |
+| B1b 岗位批次 | [23 正式数据设计](23-b1b-data-design.md) · [24 J0–J7 代码级实施计划](24-b1b-implementation-plan.md) | 本地 v3 已实施，限合成数据，待复核 |
 
 **批准记录（2026-12-23）：** 用户确认“同意合并”。纳入旧 S0–S4，按 01–04 的边界规划 V2；不代表任何 Git 合并、产品实施或发布授权。05–08 是本次新增的技术提案与执行准备材料，供下一轮复核，并未随上一轮一并批准。
 
