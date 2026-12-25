@@ -1,6 +1,6 @@
 # Inspirations Farm V2｜合并建设计划
 
-2026-12-25 · 设计基线 `main@165fccb` · **[Core-0b](2026-12-25-core0b-verification.md)、[A1c 与 B1b](2026-12-25-a1c-b1b-verification.md) 已本地实施，A1c T6 部分通过。B1c 已选个性化简报 + 独立意图，见 [交互原型](prototypes/b1c-discover.html)，尚未放行产品实施或生产。**
+2026-12-25 · `main@d8af9e6` · [B1c 已本地实施，隔离验收部分通过](2026-12-25-b1c-verification.md)。[B2 双轨阅读设计与实施顺序](32-b2-roadmap.md) 已成稿，待评审；不放行产品实现或生产。
 
 这轮交付包括 **2026-12-07 安全与数据一致性方案的全部 S0–S4**，以及 A 日常工作台、B 信息中心、C 成长伙伴的首版。不是先发布新功能，再另找时间加固。旧方案的「阶段 0」与 V2 的「第一天」是两套编号，不可互相替代。
 
@@ -9,7 +9,10 @@
 | 阅读者 | 入口 | 要做的决定 |
 |---|---|---|
 | 当前开发入口 | [11 产品实施总路线](11-product-roadmap.md) · [移动端复验](2026-12-24-a1-mobile-recheck.md) | 保留既有成果，B1c 后联合独立复核 |
-| B1c 探索 | [25 需求与原型](25-b1c-experience.md) · [26 正式设计](26-b1c-design.md) · [27 代码计划](27-b1c-plan.md) | 先看 [手机](prototypes/b1c-mobile.png) / [桌面](prototypes/b1c-desktop.png)，确认只读导航与候选 v4 写入范围 |
+| B2 科研简报 | [28 决策](28-b2-research-brief.md) · [29 来源](29-b2-sources.md) · [30 体验](30-b2-experience.md) · [离线原型](prototypes/b2-research.html) | 研究精读与视野轻读可切换，阅读深度独立于关注权重 |
+| B2 设计与验收 | [31 契约/DDL](31-b2-design.md) · [32 顺序/验收/Claude 指令](32-b2-roadmap.md) · [设计验证](2026-12-25-b2-design-verification.md) | 合成演练非产品验收；候选 v5 未启用 |
+| B2 代码级计划 | [33 数据与选题](33-b2-ingest-plan.md) · [34 服务](34-b2-service-plan.md) · [35 阅读](35-b2-reading-plan.md) · [36 试点](36-b2-pilot-plan.md) | 首批建议只批 33 的 A1/B1/D1，无真实接入 |
+| B1c 探索 | [25 需求与原型](25-b1c-experience.md) · [26 正式设计](26-b1c-design.md) · [27 代码计划](27-b1c-plan.md) | 先看 [手机](prototypes/b1c-mobile.png) / [桌面](prototypes/b1c-desktop.png)，补齐启用态与回环验收 |
 | Core-0b | [19 运行时决策](19-core0b-design.md) · [20 K1–K4 计划](20-core0b-plan.md) | K1–K4 本地自测，非远程开通 |
 | A1c | [21 规则设计](21-a1c-design.md) · [22 T1–T6 计划](22-a1c-plan.md) | 已本地实施，待合并复核 K5/V09 |
 | A1a 实施者 | [17 章节投影、下一步与 D 主题](17-a1a-today-plan.md) | [实施记录](2026-12-24-a1a-verification.md)，不接后台 |
