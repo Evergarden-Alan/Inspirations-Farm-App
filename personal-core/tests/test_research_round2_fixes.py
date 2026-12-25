@@ -17,7 +17,7 @@ from farm_core.unit_of_work import write
 from research.batch import prepare_run
 from research.issue import build_issue, issue_warnings, publish
 from research.repository import ingest
-from research.sources import atom, crossref, rss
+from research.sources import atom, crossref, pubmed, rss
 import test_feed_acceptance as d08
 from test_a1c_k5 import CREATE, CANCEL
 from test_research_upgrade import make_v4
@@ -645,6 +645,150 @@ class P4MigrationTest(Round2FixFixture):
                 upgrade_research(source, nonempty, base / 'v5')
             self.assertTrue((nonempty / 'x').exists())
             self.assertFalse((base / 'v5').exists())
+
+
+class T0Round3Test(Round2FixFixture):
+    """Round-3 T0 prerequisites (identity key, final status, guide bind, publish_error)."""
+
+    def pm_records(self):
+        import json
+        data = json.loads((FIX / 'pubmed.json').read_bytes())
+        full, issues, _ = pubmed.parse(json.dumps(data).encode())
+        self.assertFalse(issues)
+        item = data['result']['40000001']
+        item['articleids'] = [x for x in item['articleids'] if x['idtype'] != 'doi']
+        item.pop('elocationid', None)
+        partial, issues, _ = pubmed.parse(json.dumps(data).encode())
+        self.assertFalse(issues)
+        self.assertEqual(partial[0].keys, (('pmid', '40000001'),))
+        return partial[0], full[0], full[1]
+
+    def test_t01_late_same_edition_key_binds_to_original_wid(self):
+        solo, enriched, _ = self.pm_records()
+        self.add('pubmed', [solo])
+        original = self.rows('SELECT wid FROM rs_work')
+        self.add('pubmed', [enriched], 1)
+        self.add('crossref', [CR[0]], 2)
+        self.assertEqual(self.rows('SELECT wid FROM rs_work'), original)
+        self.assertEqual(
+            self.rows("SELECT wid FROM rs_key WHERE ns='doi' AND value='10.5555/example.123'"),
+            original)
+
+    def test_t01_key_enrichment_preserves_private_and_is_idempotent(self):
+        solo, enriched, _ = self.pm_records()
+        self.add('pubmed', [solo])
+        wid = self.rows('SELECT wid FROM rs_work')[0][0]
+        with write(self.root) as db:
+            db.execute("INSERT INTO rs_library VALUES(?,1,1,1,'deep')", (wid,))
+            db.execute("INSERT INTO rs_receipt(operation_id,digest,target,rev,result_json,created) VALUES('op-1','d',?,1,'{}','t')", (f'work:{wid}',))
+        before = {t: self.rows('SELECT * FROM ' + t + ' ORDER BY 1,2') for t in ('rs_library', 'rs_receipt')}
+        self.add('pubmed', [enriched], 1)
+        self.add('pubmed', [enriched], 2)
+        self.assertEqual(self.rows('SELECT wid FROM rs_work'), [(wid,)])
+        self.assertEqual(self.rows("SELECT wid FROM rs_key WHERE ns='doi' AND value='10.5555/example.123'"), [(wid,)])
+        for table, rows in before.items():
+            self.assertEqual(self.rows('SELECT * FROM ' + table + ' ORDER BY 1,2'), rows, table)
+
+    def test_t01_conflicting_key_is_isolated_without_partial_binding(self):
+        solo, enriched, neighbor = self.pm_records()
+        self.add('pubmed', [solo])
+        self.add('crossref', [CR[0]], 1)
+        self.assertEqual(len(self.rows('SELECT wid FROM rs_work')), 2)
+        result = self.add('pubmed', [enriched], 2)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['accepted'], 0)
+        self.assertEqual(result['rejected'], 1)
+        self.assertIsNone(result['watermark'])
+        # No stray key/version for the rejected enrichment.
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM rs_key WHERE ns='doi' AND value='10.5555/example.123'"), [(1,)])
+
+    def test_t02_conflict_final_status_only_and_with_neighbor(self):
+        solo, enriched, neighbor = self.pm_records()
+        self.add('pubmed', [solo])
+        self.add('crossref', [CR[0]], 1)
+        before_watermark = self.rows("SELECT max(watermark) FROM rs_run WHERE source='pubmed'")
+        result = self.add('pubmed', [enriched], 2)
+        self.assertEqual((result['accepted'], result['rejected']), (0, 1))
+        self.assertEqual((result['status'], result['watermark']), ('failed', None))
+        self.assertEqual(self.rows('SELECT status,watermark FROM rs_run WHERE rid=?', result['rid']), [('failed', None)])
+        # Replay same rid returns same result.
+        t = NOW + timedelta(days=2)
+        batch = prepare_run('pubmed', 'scope-1', [dict(candidates=[enriched], failed=False, issues=[], next_hint=None)],
+                            {'from': '2026-12-20', 'to': '2026-12-27'}, result['rid'], lambda: t)
+        self.assertEqual(ingest(self.root, batch), result)
+        # Watermark was not advanced by the failed run.
+        self.assertEqual(self.rows("SELECT max(watermark) FROM rs_run WHERE source='pubmed'"), before_watermark)
+        # Neighbor keeps partial and also does not advance watermark.
+        t3 = NOW + timedelta(days=3)
+        result2 = self.add('pubmed', [enriched, neighbor], 3)
+        self.assertEqual((result2['accepted'], result2['rejected']), (1, 1))
+        self.assertEqual((result2['status'], result2['watermark']), ('partial', None))
+        self.assertEqual(self.rows('SELECT status,watermark FROM rs_run WHERE rid=?', result2['rid']), [('partial', None)])
+        self.assertEqual(self.rows('SELECT count(*) FROM rs_seen WHERE rid=?', result2['rid']), [(1,)])
+        self.assertEqual(self.rows("SELECT max(watermark) FROM rs_run WHERE source='pubmed'"), before_watermark)
+
+    def test_t02_conflict_internal_evidence_does_not_leak(self):
+        solo, enriched, neighbor = self.pm_records()
+        self.add('pubmed', [solo])
+        self.add('crossref', [CR[0]], 1)
+        result = self.add('pubmed', [enriched], 2)
+        report = self.rows('SELECT report_json FROM rs_run WHERE rid=?', result['rid'])[0][0]
+        import json
+        data = json.loads(report)
+        self.assertNotIn('pmid:40000001', data.get('internal', {}))
+        self.assertEqual(self.rows('PRAGMA foreign_key_check'), [])
+
+    def test_t03_first_publish_rejects_changed_rule_guide(self):
+        from uuid import uuid4
+        self.add('arxiv', [AX[1]])
+        issue = self.build()
+        card, = issue['cards']
+        self.assertEqual(card['guide']['matches'], [])
+        card['guide']['matches'] = [{'id': str(uuid4()), 'label': 'Unrelated', 'priority': 2, 'paused': False}]
+        before = inv(self.root)
+        with self.assertRaises(ValueError):
+            publish(self.root, issue)
+        self.assertEqual(inv(self.root), before)
+
+    def test_t03_guide_mode_reason_and_pref_rev_bound(self):
+        self.add('arxiv', [AX[1]])
+        issue = self.build()
+        issue['cards'][0]['guide']['modeReason'] = 'direct'
+        with self.assertRaises(ValueError):
+            publish(self.root, issue)
+        # A valid replay still succeeds after building again.
+        issue2 = self.build()
+        publish(self.root, issue2)
+        self.assertEqual(publish(self.root, issue2)['seq'], 1)
+
+    def test_t04_publish_error_after_recovery_empty_partial_and_none(self):
+        from research.issue import publish_error
+        # no checks yet
+        status = publish_error(self.root, '2026-12-25')
+        self.assertEqual(status['lastUsable'], None)
+        self.assertNotEqual(status['status'], 'ok')
+        # failed then successful recovered day
+        self.add('arxiv', [], 0, failed=True)
+        self.add('arxiv', [AX[1]], 1)
+        issue = self.build(1)
+        self.assertEqual(issue['manifest']['status'], 'ok')
+        publish(self.root, issue)
+        status = publish_error(self.root, issue['day'])
+        self.assertEqual(status['status'], 'ok')
+        self.assertEqual(status['lastUsable']['iid'], issue['iid'])
+        # successful empty day is ok
+        self.add('arxiv', [], 2)
+        empty = self.build(2)
+        publish(self.root, empty)
+        self.assertEqual(publish_error(self.root, empty['day'])['status'], 'ok')
+        # partial day
+        self.add('arxiv', [AX[0]], 3)
+        self.add('crossref', [], 3, failed=True)
+        partial = self.build(3)
+        self.assertEqual(partial['manifest']['status'], 'partial')
+        self.assertEqual(publish_error(self.root, partial['day'])['status'], 'partial_or_failed')
+        # historical day not affected by later checks
+        self.assertEqual(publish_error(self.root, issue['day'])['status'], 'ok')
 
 
 if __name__ == '__main__':

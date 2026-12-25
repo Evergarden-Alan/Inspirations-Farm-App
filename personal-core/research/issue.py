@@ -458,11 +458,17 @@ def publish(root, issue, *, delivery_enabled=False, supplement=False):
             raise ValueError('selection_conflict')
         if len(prepared) != len(expected['cards']):
             raise ValueError('selection_conflict')
-        for (card, _guide), want in zip(prepared, expected['cards']):
+        for (card, guide), want in zip(prepared, expected['cards']):
             for field in ('wid', 'vid', 'pos', 'reason', 'mode', 'title', 'source', 'level', 'status', 'edition'):
                 if card.get(field) != want.get(field):
                     raise ValueError('selection_conflict')
             if card.get('matched') != want.get('matched'):
+                raise ValueError('selection_conflict')
+            # No model path: the persisted guide must be exactly the normalized
+            # rule guide recomputed from the locked selection (matches,
+            # modeReason, blocks, origin), bound to this preference revision.
+            expected_guide = _default_guide(want)
+            if _canonical(guide) != _canonical(expected_guide):
                 raise ValueError('selection_conflict')
             row = db.execute('SELECT wid FROM rs_version WHERE vid=?', (card['vid'],)).fetchone()
             if row is None or row[0] != card['wid']:
@@ -503,16 +509,26 @@ def issue_warnings(root, iid):
 
 
 def publish_error(root, day):
-    """Report publish/source outage state without inserting a new issue."""
+    """Report publish/source outage state for one Shanghai day (legacy shape).
+
+    Status covers only checks ending on that local day; lastUsable is the most
+    recent issue on or before that day so future issues do not leak backwards.
+    """
     with closing(connect(root)) as db:
         db.execute('BEGIN')
         try:
-            failed = db.execute("SELECT count(*) FROM rs_run WHERE status='failed'").fetchone()[0]
-            usable = db.execute("SELECT iid,day FROM rs_issue ORDER BY day DESC, seq DESC LIMIT 1").fetchone()
+            runs = _day_runs(db, day)
+            usable = db.execute(
+                "SELECT iid,day FROM rs_issue WHERE day <= ? ORDER BY day DESC, seq DESC LIMIT 1",
+                (day,)).fetchone()
         finally:
             db.execute('ROLLBACK')
+    if runs and all(run['status'] == 'ok' for run in runs):
+        status = 'ok'
+    else:
+        status = 'partial_or_failed'
     return {
         'day': day,
-        'status': 'partial_or_failed' if failed else 'ok',
+        'status': status,
         'lastUsable': {'iid': usable[0], 'day': usable[1]} if usable else None,
     }

@@ -113,7 +113,9 @@ def _resolve_identity(db, candidate, internal, *, now, db_internal, existing_wor
 
     Returns (wid, action, pending_link). Existing works are never moved; when
     both sides already have own works, the own-key work keeps its id and a
-    pending candidate relation is recorded for review.
+    pending candidate relation is recorded for review. When one end is already
+    established and the same edition later carries extra trusted keys, the new
+    unoccupied keys bind to the existing work so later records can find it.
     """
     own_keys = [tuple(k) for k in candidate['keys']]
     key_to_work = _work_keys(db)
@@ -122,7 +124,6 @@ def _resolve_identity(db, candidate, internal, *, now, db_internal, existing_wor
         raise ValueError('identity_conflict')
     own = hits[0] if hits else None
     linked = set()
-    edges = _verified_edges(db)
     for rel_kind, target in candidate.get('relations') or ():
         if rel_kind != 'preprintOf':
             continue
@@ -143,6 +144,16 @@ def _resolve_identity(db, candidate, internal, *, now, db_internal, existing_wor
         for other in sorted(w for w in linked if w != own):
             pending = ('candidate', other)
             break
+        # Confirm every trusted same-edition key before binding anything: an
+        # occupied key owned by another work is an identity conflict, not a
+        # partial key update.
+        for ns, value in own_keys:
+            existing = key_to_work.get((ns, value))
+            if existing is not None and existing != own:
+                raise ValueError('identity_conflict')
+        for ns, value in own_keys:
+            if key_to_work.get((ns, value)) is None:
+                db.execute('INSERT INTO rs_key(ns,value,wid) VALUES(?,?,?)', (ns, value, own))
         return own, 'attach', pending
     if len(linked) == 1:
         wid = next(iter(linked))
@@ -152,14 +163,19 @@ def _resolve_identity(db, candidate, internal, *, now, db_internal, existing_wor
     else:
         wid = _uuid()
         action = 'new'
+    # Validate all keys before creating the work row so a conflict leaves no
+    # partial identity behind when the row is isolated.
+    own_set = set(own_keys)
+    for ns, value in own_keys:
+        existing = key_to_work.get((ns, value))
+        if existing is not None and existing != wid:
+            raise ValueError('identity_conflict')
+    if action == 'new':
         kind = 'news' if candidate['source'] == 'mit-news' or candidate['edition'].startswith('news:') else 'paper'
         db.execute('INSERT INTO rs_work(wid,kind,created) VALUES(?,?,?)', (wid, kind, now))
-    for ns, value in candidate['keys']:
-        existing = _work_for(db, (ns, value))
-        if existing is None:
+    for ns, value in own_keys:
+        if key_to_work.get((ns, value)) is None:
             db.execute('INSERT INTO rs_key(ns,value,wid) VALUES(?,?,?)', (ns, value, wid))
-        elif existing != wid:
-            raise ValueError('identity_conflict')
     return wid, action, None
 
 
@@ -206,6 +222,7 @@ def _apply_candidates(db, batch):
     now = _iso_now()
     seen_versions = []
     issues = []
+    rejected_editions = set()
     db_internal = _all_internal(db)
     ordered = sorted(batch['candidates'], key=lambda c: (
         any(kind == 'preprintOf' for kind, _ in (c.get('relations') or [])), c['edition']))
@@ -241,6 +258,7 @@ def _apply_candidates(db, batch):
             if str(err) != 'identity_conflict':
                 raise
             issues.append([1, 'identity_conflict'])
+            rejected_editions.add(candidate['edition'])
             continue
         seen_versions.append((wid, vid, candidate, action, merged_internal, pending))
     for wid, vid, candidate, action, internal, pending in seen_versions:
@@ -268,9 +286,11 @@ def _apply_candidates(db, batch):
                 basis = f"source:{candidate['source']}:{kind}"
             db.execute('INSERT OR IGNORE INTO rs_relation(src,dst,kind,basis) VALUES(?,?,?,?)',
                        (src[0], dst[0], kind, basis))
-    _link_pending_notices(db)
-    _link_pending_relations(db)
-    return seen_versions, issues
+    for edition in rejected_editions:
+        db_internal.pop(edition, None)
+    _link_pending_notices(db, db_internal)
+    _link_pending_relations(db, db_internal)
+    return seen_versions, issues, rejected_editions
 
 
 def _record_relations_internal(db, batch):
@@ -296,8 +316,9 @@ def _record_relations_internal(db, batch):
     db.execute('UPDATE rs_run SET report_json=? WHERE rid=?', (_canonical(report), rid))
 
 
-def _link_pending_relations(db):
-    db_internal = _all_internal(db)
+def _link_pending_relations(db, db_internal=None):
+    if db_internal is None:
+        db_internal = _all_internal(db)
     works_internal = _work_internal(db, db_internal)
     for edition, meta in sorted(db_internal.items()):
         for entry in meta.get('relations') or ():
@@ -339,8 +360,9 @@ def _source_for_edition(edition):
     return prefix
 
 
-def _link_pending_notices(db):
-    db_internal = _all_internal(db)
+def _link_pending_notices(db, db_internal=None):
+    if db_internal is None:
+        db_internal = _all_internal(db)
     for edition, meta in db_internal.items():
         basis, kind, target = _notice_basis(meta)
         if not basis or not target:
@@ -415,7 +437,8 @@ def ingest(root, batch):
             return _result_from_run(existing[1], existing[2], existing[3], rid)
         _check_watermark(db, batch)
         report = dict(batch['report'])
-        report['internal'] = dict(batch.get('internal') or {})
+        internal = dict(batch.get('internal') or {})
+        report['internal'] = internal
         result = result_placeholder(batch)
         report['result'] = result
         db.execute(
@@ -424,7 +447,9 @@ def ingest(root, batch):
             (rid, batch['source'], batch['scope'], batch['started'], batch['ended'],
              batch['status'], batch['watermark'], batch['digest'], _canonical(report)))
         _record_relations_internal(db, batch)
-        seen_versions, isolated = _apply_candidates(db, batch)
+        seen_versions, isolated, rejected_editions = _apply_candidates(db, batch)
+        final_status = batch['status']
+        final_watermark = batch['watermark']
         if isolated:
             count = len(isolated)
             result['accepted'] = max(0, result['accepted'] - count)
@@ -434,9 +459,24 @@ def ingest(root, batch):
             issues = list(report.get('issues') or []) + isolated
             report['issues'] = issues[:100]
             report['issueCount'] = int(report.get('issueCount', 0)) + count
+            # Re-determine final batch status after identity isolation:
+            # all rejected -> failed; valid neighbours -> partial; neither may
+            # advance the complete watermark.
+            if final_status == 'ok':
+                final_status = 'partial' if result['accepted'] > 0 else 'failed'
+            final_watermark = None
+            result['status'] = final_status
+            result['watermark'] = None
+            report['status'] = final_status
+            report['watermark'] = None
             report['result'] = result
-            db.execute('UPDATE rs_run SET report_json=? WHERE rid=?', (_canonical(report), rid))
-        for wid, vid, candidate, action, internal, pending in seen_versions:
+            for edition in rejected_editions:
+                internal.pop(edition, None)
+            # Persist the final status/watermark on the run row and the report.
+            db.execute(
+                'UPDATE rs_run SET status=?, watermark=?, report_json=? WHERE rid=?',
+                (final_status, final_watermark, _canonical(report), rid))
+        for wid, vid, candidate, action, internal_meta, pending in seen_versions:
             db.execute('INSERT OR IGNORE INTO rs_seen(rid,vid) VALUES(?,?)', (rid, vid))
     return result
 
