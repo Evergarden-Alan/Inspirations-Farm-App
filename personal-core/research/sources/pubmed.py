@@ -23,13 +23,16 @@ def _date(raw):
     month = months.get(parts[1][:3])
     if not month:
         return None
-    if len(parts) >= 3 and parts[2].isdigit():
+    if len(parts) >= 3:
+        if not parts[2].isdigit():
+            raise ParseError('bad_date')
+        day = int(parts[2])
+        from datetime import date
         try:
-            date_parts([[int(year), month, int(parts[2])]])
-        except (ValueError, TypeError):
-            pass
-        if 1 <= int(parts[2]) <= 31:
-            return f'{year}-{month:02d}-{int(parts[2]):02d}'
+            date(int(year), month, day)
+        except ValueError:
+            raise ParseError('bad_date') from None
+        return f'{year}-{month:02d}-{day:02d}'
     return f'{year}-{month:02d}'
 
 
@@ -40,15 +43,27 @@ def _record(item):
         pmid = pmid_key(str(item.get('uid')))
     except ValueError:
         raise ParseError('bad_uid') from None
-    title = clean_text(item.get('title'), 512)
+    raw_title = item.get('title')
+    if raw_title is not None and not isinstance(raw_title, str):
+        raise ParseError('bad_uid')
+    title = clean_text(raw_title, 512)
     if not title:
         raise ParseError('bad_uid')
+    author_list = item.get('authors')
+    if author_list is None:
+        author_list = []
+    if not isinstance(author_list, list):
+        raise ParseError('bad_uid')
     authors = []
-    for author in item.get('authors') or []:
-        if isinstance(author, dict):
-            name = clean_text(author.get('name'), 256)
-            if name:
-                authors.append(name)
+    for author in author_list:
+        if not isinstance(author, dict):
+            raise ParseError('bad_uid')
+        name = author.get('name')
+        if name is not None and not isinstance(name, str):
+            raise ParseError('bad_uid')
+        name = clean_text(name, 256)
+        if name:
+            authors.append(name)
         if len(authors) >= 20:
             break
     keys = [('pmid', pmid)]
@@ -59,10 +74,14 @@ def _record(item):
             keys.append(('doi', doi_key(str(ident.get('value')))))
         except ValueError:
             pass
+    try:
+        published = _date(item.get('pubdate'))
+    except ParseError:
+        raise
     url = f'https://pubmed.ncbi.nlm.nih.gov/{pmid}/'
     payload = {
         'title': title, 'authors': authors, 'source': 'pubmed', 'url': url,
-        'published': _date(item.get('pubdate')), 'updated': None,
+        'published': published, 'updated': None,
         'type': 'journal', 'review': 'unknown', 'abstract': None,
         'rights': {'display': True}, 'locations': [], 'language': None,
         'metadata': {'journal': clean_text(item.get('fulljournalname') or item.get('source'), 256)},

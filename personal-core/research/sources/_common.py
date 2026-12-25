@@ -65,6 +65,14 @@ def xml_root(data, expected):
     return root
 
 
+def reject_error_children(root, local_names):
+    """Malformed envelopes may carry an explicit error element."""
+    for child in list(root):
+        local = child.tag.split('}')[-1]
+        if local in local_names:
+            raise ParseError('bad_envelope')
+
+
 def text_of(elem, tag):
     if elem is None:
         return None

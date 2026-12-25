@@ -11,41 +11,69 @@ def _work(item):
         raise ParseError('bad_work')
     doi = doi_key(item.get('DOI'))
     titles = item.get('title')
-    if isinstance(titles, list):
-        title = titles[0] if titles else None
-    else:
-        title = titles
+    if not isinstance(titles, list):
+        raise ParseError('bad_work')
+    title = titles[0] if titles else None
+    if title is not None and not isinstance(title, str):
+        raise ParseError('bad_work')
     title = clean_text(title, 512)
     if not title:
         raise ParseError('bad_work')
     kind = item.get('type')
     if not isinstance(kind, str) or not kind:
         raise ParseError('bad_work')
+    author_list = item.get('author')
+    if author_list is None:
+        author_list = []
+    if not isinstance(author_list, list):
+        raise ParseError('bad_work')
     authors = []
-    for author in item.get('author') or []:
+    for author in author_list:
         if not isinstance(author, dict):
-            continue
-        given = clean_text(author.get('given'), 128)
-        family = clean_text(author.get('family'), 128)
+            raise ParseError('bad_work')
+        given = author.get('given')
+        family = author.get('family')
+        if given is not None and not isinstance(given, str):
+            raise ParseError('bad_work')
+        if family is not None and not isinstance(family, str):
+            raise ParseError('bad_work')
+        given = clean_text(given, 128)
+        family = clean_text(family, 128)
         name = ' '.join(part for part in (given, family) if part)
         if name:
             authors.append(name)
         if len(authors) >= 20:
             break
-    published = date_parts((item.get('issued') or {}).get('date-parts'))
-    updated = date_parts((item.get('indexed') or {}).get('date-parts'))
+    issued = item.get('issued')
+    indexed = item.get('indexed')
+    if issued is not None and not isinstance(issued, dict):
+        raise ParseError('bad_work')
+    if indexed is not None and not isinstance(indexed, dict):
+        raise ParseError('bad_work')
+    published = date_parts((issued or {}).get('date-parts'))
+    updated = date_parts((indexed or {}).get('date-parts'))
     url = safe_https(item.get('URL')) or f'https://doi.org/{doi}'
     relations = []
+    notifications = []
     update_to = item.get('update-to')
     if isinstance(update_to, list):
         for target in update_to:
             if not isinstance(target, dict):
                 continue
+            raw_type = target.get('type')
+            notice_kind = raw_type if raw_type in ('retraction', 'correction') else 'unknown'
+            verified = notice_kind in ('retraction', 'correction')
             try:
                 target_doi = doi_key(target.get('DOI'))
             except ValueError:
                 continue
-            if target_doi:
+            if not target_doi:
+                continue
+            notifications.append({
+                'kind': notice_kind, 'target': target_doi,
+                'basis': 'crossref:update-to', 'verified': verified,
+            })
+            if verified:
                 relations.append(('corrects', ('doi', target_doi)))
     payload = {
         'title': title, 'authors': authors, 'source': 'crossref',
@@ -53,7 +81,7 @@ def _work(item):
         'type': 'journal' if kind in ('journal-article', 'journal-issue') else 'other',
         'review': 'unknown', 'abstract': None,
         'rights': {'display': True}, 'locations': [], 'language': None,
-        'metadata': {'crossref_type': kind},
+        'metadata': {'crossref_type': kind, 'notifications': notifications},
     }
     return Candidate(
         source='crossref', keys=(('doi', doi),), edition=f'doi:{doi}',

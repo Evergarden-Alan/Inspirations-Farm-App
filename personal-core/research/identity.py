@@ -16,16 +16,24 @@ _NEWS_SOURCE = re.compile(r'^[a-z0-9][a-z0-9-]{0,39}$')
 _NEWS_GUID = re.compile(r'^[A-Za-z0-9._:/-]{1,128}$')
 
 
+def _ascii_lower(value):
+    return ''.join(chr(ord(ch) + 32) if 'A' <= ch <= 'Z' else ch for ch in value)
+
+
 def doi_key(raw):
     if not isinstance(raw, str):
         raise ValueError('invalid_doi')
     value = raw.strip()
     if not value or _DOI_BAD.search(value) or _DOI_AMBIGUOUS.search(value):
         raise ValueError('invalid_doi')
-    stripped = _DOI_PREFIX.sub('', value)
-    if stripped.lower().startswith(('doi:', 'http://', 'https://')):
+    if any(unicodedata.category(ch)[0] == 'C' for ch in value):
         raise ValueError('invalid_doi')
-    value = stripped.lower()
+    prefix = _DOI_PREFIX.match(value)
+    if prefix:
+        value = value[prefix.end():]
+    if _ascii_lower(value).startswith(('doi:', 'http://', 'https://')):
+        raise ValueError('invalid_doi')
+    value = _ascii_lower(value)
     if not _DOI_SHAPE.fullmatch(value) or value.endswith('/'):
         raise ValueError('invalid_doi')
     suffix = value.split('/', 1)[1]
@@ -92,6 +100,34 @@ def _target_keys(relation):
     raise ValueError('invalid_relation')
 
 
+def _edge_target(candidate, key_to_work, verified_edges, kinds):
+    own_keys = [tuple(k) for k in candidate.keys]
+    targets = []
+    for relation in candidate.relations:
+        kind, target = _target_keys(relation)
+        if kind not in kinds:
+            continue
+        target = tuple(target)
+        if not any((own_key, target, kind) in verified_edges for own_key in own_keys):
+            continue
+        wid = key_to_work.get(target)
+        if wid is not None:
+            targets.append(wid)
+    if not targets:
+        return None
+    return sorted(targets)[0]
+
+
+def reports_target(candidate, key_to_work, verified_edges):
+    """Display-only fold target for a verified news reports edge."""
+    return _edge_target(candidate, key_to_work, verified_edges, ('reports',))
+
+
+def notification_target(candidate, key_to_work, verified_edges):
+    """Target work for a verified correction/retraction notice."""
+    return _edge_target(candidate, key_to_work, verified_edges, ('corrects',))
+
+
 def resolve(candidate, key_to_work, verified_edges):
     """Resolve one candidate to new|attach|review|reject and an existing wid.
 
@@ -115,7 +151,10 @@ def resolve(candidate, key_to_work, verified_edges):
     for relation in candidate.relations:
         kind, target = _target_keys(relation)
         target = tuple(target)
-        if kind not in ('preprintOf', 'reports', 'corrects', 'candidate'):
+        # Only a verified preprint-of relationship may share identity with an
+        # existing work. Corrects/reports/candidate are evidence links, not
+        # identity: a retraction notice or news report keeps its own work.
+        if kind != 'preprintOf':
             continue
         edge_ok = any((own_key, target, kind) in verified_edges for own_key in own_keys)
         if not edge_ok:

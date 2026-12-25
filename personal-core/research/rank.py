@@ -1,4 +1,5 @@
 """Deterministic multi-queue selection (D1, pure functions)."""
+from datetime import datetime, timezone
 from .evidence import classify  # re-exported for callers
 
 
@@ -39,12 +40,38 @@ def blend(queues, mix, limit):
     return result
 
 
+def _timestamp(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value:
+        text = value.strip()
+        try:
+            if len(text) == 4:
+                return datetime(int(text), 1, 1, tzinfo=timezone.utc).timestamp()
+            if len(text) == 7:
+                year, month = text.split('-')
+                return datetime(int(year), int(month), 1, tzinfo=timezone.utc).timestamp()
+            if len(text) == 10:
+                year, month, day = text.split('-')
+                return datetime(int(year), int(month), int(day), tzinfo=timezone.utc).timestamp()
+            parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        except (ValueError, TypeError):
+            return 0
+    return 0
+
+
 def sort_key(record):
     """Within-queue ordering: method/result, relevance tier, updated desc, wid asc."""
+    raw = record.get('updated')
+    if raw in (None, ''):
+        raw = record.get('published')
     return (
         0 if record.get('method') else 1,
         int(record.get('relevance', 0)),
-        -int(record.get('updated', 0)),
+        -int(_timestamp(raw)),
         str(record.get('wid', '')),
     )
 

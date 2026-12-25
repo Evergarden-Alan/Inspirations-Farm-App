@@ -21,7 +21,7 @@ class ArxivAtomTest(unittest.TestCase):
         self.assertEqual(first.relations, (('preprintOf', ('doi', '10.5555/example.123')),))
         self.assertEqual(first.level, 'abstract')
         self.assertEqual(first.payload['title'], 'Working Memory and Proof Search')
-        self.assertEqual(first.payload['authors'], ['A. Example', 'B. Sample'])
+        self.assertEqual(list(first.payload['authors']), ['A. Example', 'B. Sample'])
         self.assertEqual(first.payload['type'], 'preprint')
         self.assertEqual(first.payload['published'], '2026-12-20T09:00:00Z')
         self.assertEqual(first.payload['updated'], '2026-12-24T10:00:00Z')
@@ -47,6 +47,21 @@ class ArxivAtomTest(unittest.TestCase):
         candidates, issues, _ = atom.parse(broken)
         self.assertEqual(candidates, [])
         self.assertTrue(any(code == 'bad_envelope' for _, code in issues))
+        for rep in (
+            b'<feed xmlns="http://www.w3.org/2005/Atom"><error>bad input</error></feed>',
+            b'<feed xmlns="http://www.w3.org/2005/Atom"><title>q</title><error>bad input</error></feed>',
+        ):
+            candidates, issues, _ = atom.parse(rep)
+            self.assertEqual(candidates, [])
+            self.assertTrue(any(code == 'bad_envelope' for _, code in issues), rep)
+        # Valid entries around a bad row keep neighbours and position reason codes.
+        mixed = load('arxiv.xml').replace(
+            b'<entry>\n    <id>not-a-valid-id</id>',
+            b'<entry>\n    <id>not-a-valid-id</id>',
+        )
+        candidates, issues, _ = atom.parse(mixed)
+        self.assertGreaterEqual(len(candidates), 2)
+        self.assertTrue(any(pos > 0 and code == 'bad_entry' for pos, code in issues))
 
     def test_rejects_dtd_entity_oversize_and_wrong_root(self):
         for data in (
@@ -80,6 +95,37 @@ class ArxivAtomTest(unittest.TestCase):
 
 
 class CrossrefTest(unittest.TestCase):
+    def test_correction_retraction_and_unknown_notice_differ(self):
+        base = load('crossref.json')
+        correction = crossref.parse(base)
+        retraction_doc = base.replace(b'"type": "correction"', b'"type": "retraction"')
+        retraction = crossref.parse(retraction_doc)
+        self.assertNotEqual(correction[0], retraction[0])
+        notice_c = next(c for c in correction[0] if ('doi', '10.5555/example.124') in c.keys)
+        notice_r = next(c for c in retraction[0] if ('doi', '10.5555/example.124') in c.keys)
+        self.assertEqual(notice_c.payload['metadata']['notifications'],
+                         ({'kind': 'correction', 'target': '10.5555/example.123', 'basis': 'crossref:update-to', 'verified': True},))
+        self.assertEqual(notice_r.payload['metadata']['notifications'],
+                         ({'kind': 'retraction', 'target': '10.5555/example.123', 'basis': 'crossref:update-to', 'verified': True},))
+        unknown = crossref.parse(base.replace(b'"type": "correction"', b'"type": "mystery-notice"'))
+        notice_u = next(c for c in unknown[0] if ('doi', '10.5555/example.124') in c.keys)
+        self.assertEqual(notice_u.payload['metadata']['notifications'][0]['kind'], 'unknown')
+        self.assertIs(notice_u.payload['metadata']['notifications'][0]['verified'], False)
+        self.assertNotIn(('corrects', ('doi', '10.5555/example.123')), notice_u.relations)
+
+    def test_title_author_issued_bad_shapes_isolate_neighbours(self):
+        for patch in (
+            (b'"title": ["Working Memory and Proof Search"]', b'"title": [42]'),
+            (b'"author": [{"given": "A.", "family": "Example"}]', b'"author": 1'),
+            (b'"issued": {"date-parts": [[2026, 12, 20]]}', b'"issued": "2026"'),
+            (b'"title": ["Working Memory and Proof Search"]', b'"title": "not-an-array"'),
+        ):
+            data = load('crossref.json').replace(patch[0], patch[1], 1)
+            candidates, issues, _ = crossref.parse(data)
+            self.assertEqual(len(candidates), 1, patch)
+            self.assertTrue(any(code == 'bad_work' for _, code in issues), patch)
+            self.assertTrue(all(code != 'bad_envelope' for _, code in issues))
+
     def test_parses_works_and_relations(self):
         candidates, issues, next_hint = crossref.parse(load('crossref.json'))
         self.assertEqual(next_hint, 'cursor-page-2')
@@ -142,6 +188,13 @@ class RssTest(unittest.TestCase):
         fallback = next(c for c in candidates if c.keys == (('news', 'mit-news:https://news.mit.edu/2026/fallback-1223'),))
         self.assertEqual(fallback.payload['published'], '2026-12-23T08:00:00Z')
         self.assertTrue(any(code == 'bad_item' for _, code in issues))
+        for rep in (
+            b'<rss version="2.0"><channel><error>oops</error></channel></rss>',
+            b'<rss version="2.0"><channel><title>x</title><error>oops</error></channel></rss>',
+        ):
+            candidates, issues, _ = rss.parse(rep)
+            self.assertEqual(candidates, [])
+            self.assertTrue(any(code == 'bad_envelope' for _, code in issues), rep)
 
     def test_rejects_bad_envelopes_and_unsafe_links(self):
         for data in (
@@ -172,7 +225,7 @@ class PubmedTest(unittest.TestCase):
         self.assertEqual(first.payload['published'], '2026-12')
         self.assertIsNone(first.payload['abstract'])
         self.assertEqual(first.payload['source'], 'pubmed')
-        self.assertEqual(first.payload['locations'], [])
+        self.assertEqual(tuple(first.payload['locations']), ())
         self.assertEqual(issues, [])
 
     def test_id_mismatch_and_bad_rows_are_isolated(self):
@@ -186,6 +239,20 @@ class PubmedTest(unittest.TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertTrue(any(code == 'bad_uid' for _, code in issues))
         self.assertTrue(any(code == 'id_mismatch' for _, code in issues))
+
+    def test_bad_field_types_and_calendar_dates_isolate_neighbours(self):
+        for patch in (
+            (b'"title": "Synthetic PubMed Record One"', b'"title": 12'),
+            (b'"authors": [{"name": "Example A."}]', b'"authors": 1'),
+            (b'"pubdate": "2026 Dec"', b'"pubdate": "2026 Feb 31"'),
+        ):
+            data = load('pubmed.json').replace(patch[0], patch[1], 1)
+            candidates, issues, _ = pubmed.parse(data)
+            self.assertEqual(len(candidates), 1, patch)
+            self.assertTrue(any(code in ('bad_uid', 'bad_date') for _, code in issues), patch)
+        data = load('pubmed.json').replace(b'"pubdate": "2026 Dec"', b'"pubdate": "2026 Feb 31"')
+        candidates, issues, _ = pubmed.parse(data)
+        self.assertNotIn('2026-02-31', [c.payload['published'] for c in candidates])
 
     def test_rejects_bad_json_and_missing_envelope(self):
         for data in (

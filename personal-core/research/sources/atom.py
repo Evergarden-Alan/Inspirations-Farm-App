@@ -1,5 +1,5 @@
 """arXiv Atom synthetic parser."""
-from ._common import (ParseError, clean_text, iso_time, text_of, xml_root)
+from ._common import (ParseError, clean_text, iso_time, reject_error_children, text_of, xml_root)
 from ..identity import arxiv_key, doi_key
 from ..types import Candidate
 
@@ -61,6 +61,10 @@ def _entry(elem):
 def parse(data):
     try:
         root = xml_root(data, NS + 'feed')
+    except ParseError as err:
+        return [], [(0, err.code)], None
+    try:
+        reject_error_children(root, ('error',))
     except ParseError as err:
         return [], [(0, err.code)], None
     entries = root.findall(NS + 'entry')

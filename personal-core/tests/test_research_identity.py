@@ -2,7 +2,7 @@ import unittest
 
 from research.identity import arxiv_key, doi_key, news_key, pmid_key
 from research.types import Candidate
-from research.identity import resolve
+from research.identity import notification_target, reports_target, resolve
 
 
 def cand(keys, relations=(), source='arxiv', edition='arxiv:2612.00001v1'):
@@ -96,7 +96,7 @@ class IdentityTest(unittest.TestCase):
             source='mit-news', edition='news:mit-news:1',
         )
         good = {(('news', 'mit-news:1'), ('doi', '10.1234/a'), 'reports')}
-        self.assertEqual(resolve(news, paper, good), ('attach', 'w1'))
+        self.assertEqual(resolve(news, paper, good), ('new', None))
         # Opposite direction does not merge.
         reverse = {(('doi', '10.1234/a'), ('news', 'mit-news:1'), 'reports')}
         self.assertEqual(resolve(news, paper, reverse), ('new', None))
@@ -111,3 +111,101 @@ class IdentityTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Round2IdentityTest(unittest.TestCase):
+    def test_doi_rejects_controls_and_keeps_non_ascii_case(self):
+        with self.assertRaises(ValueError):
+            doi_key('10.1234/A\x00B')
+        with self.assertRaises(ValueError):
+            doi_key('10.1234/A\x7fB')
+        self.assertNotEqual(doi_key('10.1234/Ä'), doi_key('10.1234/ä'))
+        self.assertEqual(doi_key('10.1234/ABC'), '10.1234/abc')
+
+    def test_candidate_is_recursively_immutable_and_has_json_projection(self):
+        from research.types import payload_json
+        source = {'title': 'T', 'rights': {'display': True}, 'authors': ['A']}
+        candidate = Candidate(source='arxiv', keys=(('arxiv', '2612.00001'),),
+                              edition='arxiv:2612.00001v1', payload=source)
+        source['rights']['display'] = False
+        source['authors'].clear()
+        self.assertEqual(candidate.payload['rights']['display'], True)
+        self.assertEqual(tuple(candidate.payload['authors']), ('A',))
+        with self.assertRaises((TypeError, AttributeError)):
+            candidate.payload['rights']['display'] = False
+        with self.assertRaises((TypeError, AttributeError)):
+            candidate.payload['authors'] = []
+        projected = payload_json(candidate)
+        self.assertEqual(projected, {'title': 'T', 'rights': {'display': True}, 'authors': ['A']})
+        projected['rights']['display'] = False
+        self.assertEqual(candidate.payload['rights']['display'], True)
+
+    def test_corrects_and_candidate_never_share_identity(self):
+        known = {('doi', '10.5555/example.123'): 'w-paper'}
+        notice = cand([('doi', '10.5555/example.124')], edition='doi:10.5555/example.124', source='crossref')
+        notice_with_edge = Candidate(
+            source='crossref', keys=(('doi', '10.5555/example.124'),),
+            edition='doi:10.5555/example.124', payload={'title': 'Retraction'},
+            relations=(('corrects', ('doi', '10.5555/example.123')),),
+        )
+        edge = {(('doi', '10.5555/example.124'), ('doi', '10.5555/example.123'), 'corrects')}
+        status, wid = resolve(notice_with_edge, known, edge)
+        self.assertEqual(status, 'new')
+        self.assertIsNone(wid)
+        pending = Candidate(
+            source='crossref', keys=(('arxiv', '2612.00002'),),
+            edition='arxiv:2612.00002v1', payload={'title': 'Candidate'},
+            relations=(('candidate', ('doi', '10.5555/example.123')),),
+        )
+        pending_edge = {(('arxiv', '2612.00002'), ('doi', '10.5555/example.123'), 'candidate')}
+        self.assertEqual(resolve(pending, known, pending_edge), ('new', None))
+        # Wrong direction of a verified edge does not attach either.
+        wrong = {(('doi', '10.5555/example.123'), ('doi', '10.5555/example.124'), 'corrects')}
+        self.assertEqual(resolve(notice_with_edge, known, wrong), ('new', None))
+
+    def test_verified_preprint_edge_still_attaches_but_reports_only_folds_display(self):
+        known = {('doi', '10.5555/example.123'): 'w-paper'}
+        preprint = Candidate(
+            source='arxiv', keys=(('arxiv', '2612.00001'),), edition='arxiv:2612.00001v1',
+            payload={'title': 'Preprint'},
+            relations=(('preprintOf', ('doi', '10.5555/example.123')),),
+        )
+        edge = {(('arxiv', '2612.00001'), ('doi', '10.5555/example.123'), 'preprintOf')}
+        self.assertEqual(resolve(preprint, known, edge), ('attach', 'w-paper'))
+        news = Candidate(
+            source='mit-news', keys=(('news', 'mit-news:1'),), edition='news:mit-news:1',
+            payload={'title': 'Report'},
+            relations=(('reports', ('doi', '10.5555/example.123')),),
+        )
+        news_edge = {(('news', 'mit-news:1'), ('doi', '10.5555/example.123'), 'reports')}
+        self.assertEqual(resolve(news, known, news_edge), ('new', None))
+        from research.identity import reports_target, notification_target
+        self.assertEqual(reports_target(news, known, news_edge), 'w-paper')
+        self.assertEqual(reports_target(news, known, set()), None)
+        reverse = {(('doi', '10.5555/example.123'), ('news', 'mit-news:1'), 'reports')}
+        self.assertEqual(reports_target(news, known, reverse), None)
+        notice = Candidate(
+            source='crossref', keys=(('doi', '10.5555/example.124'),), edition='doi:10.5555/example.124',
+            payload={'title': 'Retraction'},
+            relations=(('corrects', ('doi', '10.5555/example.123')),),
+        )
+        noticed = {(('doi', '10.5555/example.124'), ('doi', '10.5555/example.123'), 'corrects')}
+        self.assertEqual(notification_target(notice, known, noticed), 'w-paper')
+        self.assertEqual(notification_target(notice, known, set()), None)
+        # Two parties already distinct works stay distinct; both cannot collapse.
+        both = {('doi', '10.5555/example.123'): 'w-paper', ('doi', '10.5555/example.124'): 'w-other'}
+        self.assertEqual(resolve(notice, both, noticed), ('attach', 'w-other'))
+        self.assertEqual(notification_target(notice, both, noticed), 'w-paper')
+
+    def test_notice_arriving_before_original_is_new_and_later_links(self):
+        known = {}
+        notice = Candidate(
+            source='crossref', keys=(('doi', '10.5555/example.124'),), edition='doi:10.5555/example.124',
+            payload={'title': 'Retraction'},
+            relations=(('corrects', ('doi', '10.5555/example.123')),),
+        )
+        noticed = {(('doi', '10.5555/example.124'), ('doi', '10.5555/example.123'), 'corrects')}
+        self.assertEqual(resolve(notice, known, noticed), ('new', None))
+        self.assertEqual(notification_target(notice, known, noticed), None)
+        later = {('doi', '10.5555/example.124'): 'w-notice', ('doi', '10.5555/example.123'): 'w-paper'}
+        self.assertEqual(notification_target(notice, later, noticed), 'w-paper')

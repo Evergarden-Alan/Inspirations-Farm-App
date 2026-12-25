@@ -1,7 +1,7 @@
 """MIT News RSS synthetic parser. Keeps only source, title, link, time, GUID."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from ._common import ParseError, clean_text, safe_https, text_of, xml_root
+from ._common import ParseError, clean_text, reject_error_children, safe_https, text_of, xml_root
 from ..identity import news_key
 from ..types import Candidate
 
@@ -61,6 +61,10 @@ def parse(data):
     channel = root.find('channel')
     if channel is None:
         return [], [(0, 'bad_envelope')], None
+    try:
+        reject_error_children(channel, ('error',))
+    except ParseError as err:
+        return [], [(0, err.code)], None
     items = channel.findall('item')
     if len(items) > MAX_ITEMS:
         return [], [(0, 'too_many_items')], None
