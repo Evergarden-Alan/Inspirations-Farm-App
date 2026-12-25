@@ -63,6 +63,45 @@ export class SchedulePendingRegistry {
   }
 }
 
+export type ScheduleReplayClassification =
+  | { kind: "ok"; state: string }
+  | { kind: "rejected"; code: string }
+  | { kind: "unknown"; code: string };
+
+const DEFINITE_SCHEDULE_REJECTIONS = new Set([
+  "INVALID_COMMAND",
+  "INVALID_INPUT",
+  "RULE_EXISTS",
+  "RULE_NOT_FOUND",
+  "RULE_MISMATCH",
+  "TARGET_MISSING",
+  "SLOT_STARTED",
+  "FUTURE_VERSION_EXISTS",
+  "AFFECTED_EXCEPTIONS_REQUIRE_CONFIRM",
+  "STALE_REVISION",
+  "OPERATION_ID_CONFLICT",
+  "SCHEDULE_WRITE_DISABLED",
+  "TOO_LARGE",
+]);
+
+/** Shared classification for original-id schedule replays; unknown results stay pending. */
+export function classifyScheduleReplay(
+  result: { status: number; data: Record<string, unknown> } | null | undefined,
+): ScheduleReplayClassification {
+  if (!result) return { kind: "unknown", code: "PENDING" };
+  const code = typeof result.data.code === "string" ? result.data.code : "";
+  if (result.status === 200 && (result.data.state === "committed" || result.data.state === "duplicate")) {
+    return { kind: "ok", state: String(result.data.state) };
+  }
+  if (result.status === 409 || result.status === 400 || result.status === 413) {
+    return { kind: "rejected", code: code || "CONFLICT" };
+  }
+  if (result.status === 503 && DEFINITE_SCHEDULE_REJECTIONS.has(code)) {
+    return { kind: "rejected", code };
+  }
+  return { kind: "unknown", code: code || "PENDING" };
+}
+
 export function newScheduleOperationId(): string {
   return createOperationId();
 }

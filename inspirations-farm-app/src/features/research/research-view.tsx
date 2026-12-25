@@ -47,10 +47,17 @@ import {
 } from "./commands";
 import { useResearchPendingRegistry } from "./research-provider";
 import { useResearchDraftStore, useResearchDrafts } from "./draft-provider";
-import { RESEARCH_PENDING_EVENT } from "./pending-events";
+import { RESEARCH_PENDING_EVENT, RESEARCH_REPLAY_REJECTED_EVENT } from "./pending-events";
+import { classifyCommandResult, takeResolvedRefresh } from "./pending";
 
 function sameOriginRequest(url: string, init?: RequestInit) {
   return fetch(url, { ...init, credentials: "same-origin" });
+}
+
+function formatFailureOutcome(outcome: { definite: boolean; code: string; status?: number }) {
+  return outcome.definite
+    ? { status: outcome.status ?? (outcome.code === "TOO_LARGE" ? 413 : outcome.code === "INVALID_INPUT" ? 400 : 409), code: outcome.code }
+    : { status: 503, code: "RESEARCH_UNAVAILABLE" };
 }
 
 type SendOutcome =
@@ -148,23 +155,6 @@ export function ResearchView({
     if (query.wid) detailState.refresh(nextSnapshot);
   }, [list.page?.snapshot, query.wid, detailState]);
 
-  const detailWid = detailState.detail?.work.wid ?? null;
-  const detailVid = detailState.detail?.current.vid ?? null;
-  const detailRevision = detailState.detail?.library.revision ?? null;
-  const detailNotesKey = detailState.detail
-    ? detailState.detail.reading.notes.map((note) => note.text).join("\u0000")
-    : null;
-  useEffect(() => {
-    const loaded = detailState.detail;
-    if (!loaded) return;
-    const wid = loaded.work.wid;
-    const vid = loaded.current.vid;
-    for (let step = 1; step <= 6; step++) {
-      if (!drafts[draftKey(wid, vid, step)]?.dirty) continue;
-      draftStore.reconcileWithRemote(wid, vid, step, loaded.reading.notes[step - 1]?.text ?? "", loaded.library.revision);
-    }
-  }, [detailWid, detailVid, detailRevision, detailNotesKey, drafts, detailState.detail, draftStore]);
-
   useEffect(() => {
     if (typeof window === "undefined") return;
     const timer = setTimeout(() => {
@@ -246,21 +236,73 @@ export function ResearchView({
   }, [researchEnabled, query.wid, linkedPickOpen, linkOpen, loadObjects]);
 
   useEffect(() => {
-    const onResolved = (event: Event) => {
-      const { operationId } = (event as CustomEvent<{ operationId: string }>).detail;
-      const record = registry.snapshot().find((r) => r.operationId === operationId);
-      if (!record) return;
-      if (record.command.target === "preferences") void loadPreferences();
-      else if (record.command.target.startsWith("object:")) void loadObjects();
+    const applyResolved = (target: string, operationId: string) => {
+      if (target === "preferences") void loadPreferences();
+      else if (target.startsWith("object:")) void loadObjects();
       else {
         refreshDetail();
         list.reload();
       }
       registry.forget(operationId);
     };
+    const onResolved = (event: Event) => {
+      const { operationId, target } = (event as CustomEvent<{ operationId: string; target?: string }>).detail;
+      const info = takeResolvedRefresh(registry, operationId);
+      const resolvedTarget = target ?? info?.target;
+      if (!resolvedTarget) return;
+      applyResolved(resolvedTarget, operationId);
+    };
+    const onRejected = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        operationId: string;
+        target: string;
+        command: ResearchCommand;
+        code: string;
+        kind: string;
+        draft?: string;
+      }>).detail;
+      registry.forget(detail.operationId);
+      if (detail.target === "preferences") {
+        void loadPreferences();
+        toast.info("原偏好修改已明确被拒绝，请重新比较后再保存");
+        return;
+      }
+      if (detail.target.startsWith("object:")) {
+        void loadObjects();
+        return;
+      }
+      if (detail.target.startsWith("work:")) {
+        const wid = detail.target.slice("work:".length);
+        const { vid, stage } = detail.command.payload as { vid?: string; stage?: number };
+        if (query.wid === wid && detail.draft !== undefined && vid) {
+          const step = detail.command.action === "checkpoint" ? Number(stage ?? 0) : 0;
+          if (step >= 1 && step <= 6) {
+            draftStore.reconcileWithRemote(wid, vid, step, "", detail.command.expectedRevision);
+          }
+          if (detail.code === "REVISION_CONFLICT") {
+            setConflict({
+              target: detail.target,
+              operationId: detail.operationId,
+              localText: detail.draft,
+              submittedRevision: detail.command.expectedRevision,
+              wid,
+              vid,
+              step: step >= 1 && step <= 6 ? step : null,
+            });
+          }
+        }
+        setDetailSnapshot(listSnapshotRef.current);
+        refreshDetail();
+        list.reload();
+      }
+    };
     window.addEventListener(RESEARCH_PENDING_EVENT, onResolved);
-    return () => window.removeEventListener(RESEARCH_PENDING_EVENT, onResolved);
-  }, [detailState, list, registry, loadPreferences, loadObjects, refreshDetail]);
+    window.addEventListener(RESEARCH_REPLAY_REJECTED_EVENT, onRejected);
+    return () => {
+      window.removeEventListener(RESEARCH_PENDING_EVENT, onResolved);
+      window.removeEventListener(RESEARCH_REPLAY_REJECTED_EVENT, onRejected);
+    };
+  }, [detailState, list, registry, loadPreferences, loadObjects, refreshDetail, query.wid, draftStore]);
 
 
   function updateQuery(patch: Partial<ResearchQuery>, opts: { push?: boolean } = {}) {
@@ -400,46 +442,44 @@ export function ResearchView({
     if (opts.busyKey) setBusyTarget(opts.busyKey);
     try {
       const result = await sendCommand(command);
-      if (result.ok) {
-        registry.resolve(command.operationId, result.receipt);
-        opts.onSuccess?.(result.receipt);
+      const classification = classifyCommandResult(
+        result.ok
+          ? { status: 200, receipt: result.receipt }
+          : formatFailureOutcome(result),
+      );
+      if (classification.kind === "ok") {
+        registry.resolve(command.operationId, classification.receipt);
+        opts.onSuccess?.(classification.receipt);
         registry.forget(command.operationId);
         return "ok";
       }
-      if (!result.definite) {
+      if (classification.kind === "unknown") {
         registry.markPending(command.operationId, opts.draft);
         toast.info("结果待确认，请核对原操作；不会自动重试");
         return "pending";
       }
       registry.release(command.operationId);
-      if (result.code === "REVISION_CONFLICT") {
-        if (opts.onConflict) {
-          opts.onConflict(command, opts.draft ?? "", result.code);
-        } else {
-          markConflictCoordinate(command, opts.draft ?? "", null, null, null);
-          toast.info("内容已更新，请核对后重试");
-          if (command.target.startsWith("work:")) refreshDetail();
-          list.reload();
-        }
+      if (classification.kind === "conflict") {
+        opts.onConflict?.(command, opts.draft ?? "", classification.code);
         return "conflict";
       }
-      if (result.code === "OPERATION_CONFLICT") {
+      if (classification.kind === "operation_conflict") {
         toast.error("操作编号冲突，请核对原操作");
         return "conflict_operation";
       }
-      if (result.code === "RESEARCH_WRITE_DISABLED" || result.code === "RESEARCH_DISABLED") {
+      if (classification.code === "RESEARCH_WRITE_DISABLED" || classification.code === "RESEARCH_DISABLED") {
         toast.info("当前不能保存（写入已关闭）");
         return "rejected";
       }
-      if (result.code === "TOO_LARGE" || result.status === 413) {
+      if (classification.code === "TOO_LARGE") {
         toast.info("内容过长，未保存；请缩短后重试");
         return "rejected";
       }
-      if (result.code === "INVALID_INPUT" || result.status === 400) {
+      if (classification.code === "INVALID_INPUT") {
         toast.info("输入无效，未保存");
         return "rejected";
       }
-      toast.info(result.code === "NOT_FOUND" ? "目标不存在，请重新读取" : "操作未接受");
+      toast.info(classification.code === "NOT_FOUND" ? "目标不存在，请重新读取" : "操作未接受");
       return "rejected";
     } finally {
       if (opts.busyKey) setBusyTarget(null);

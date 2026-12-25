@@ -5,7 +5,14 @@ import { useState } from "react";
 import { postResearchCommand, readResearchReceipt, ResearchRequestError } from "@/lib/research-client";
 import { toast } from "@/components/app-shell/toast";
 import { useResearchPending, useResearchPendingRegistry } from "@/features/research/research-provider";
-import { RESEARCH_PENDING_EVENT } from "@/features/research/pending-events";
+import {
+  RESEARCH_PENDING_EVENT,
+  RESEARCH_REPLAY_REJECTED_EVENT,
+} from "@/features/research/pending-events";
+import {
+  classifyCommandResult,
+  rememberResolvedRefresh,
+} from "@/features/research/pending";
 
 export function ResearchPendingNotice() {
   const registry = useResearchPendingRegistry();
@@ -24,14 +31,22 @@ export function ResearchPendingNotice() {
       });
       if (receipt.operationId === record.command.operationId && receipt.target === record.command.target
           && receipt.action === record.command.action && receipt.revision === record.command.expectedRevision + 1) {
+        rememberResolvedRefresh(registry, record, receipt);
         registry.resolve(record.operationId, receipt);
-        window.dispatchEvent(new CustomEvent(RESEARCH_PENDING_EVENT, { detail: { operationId: record.operationId } }));
+        registry.forget(record.operationId);
+        window.dispatchEvent(new CustomEvent(RESEARCH_PENDING_EVENT, { detail: { operationId: record.operationId, target: record.command.target } }));
         toast.success("变更已确认");
       } else {
         toast.info("结果仍未确认，请稍后再核对");
       }
-    } catch {
-      toast.info("结果仍未确认，请稍后再核对");
+    } catch (error) {
+      // A 404 receipt lookup only means the server has not recorded this operation;
+      // it is not proof of failure, so the target stays locked until an explicit replay.
+      if (error instanceof ResearchRequestError && error.status === 404) {
+        toast.info("服务端查不到回执；请确认后按原编号重放或稍后再核对");
+      } else {
+        toast.info("结果仍未确认，请稍后再核对");
+      }
     } finally {
       setChecking(null);
     }
@@ -47,17 +62,46 @@ export function ResearchPendingNotice() {
         signal: new AbortController().signal,
         budgetMs: 3000,
       });
-      if (result.status === 200 && result.receipt) {
-        registry.resolve(record.operationId, result.receipt);
+      const classification = classifyCommandResult(
+        result.status === 200 && result.receipt
+          ? { status: 200, receipt: result.receipt }
+          : { status: result.status, code: result.code },
+      );
+      if (classification.kind === "ok") {
+        rememberResolvedRefresh(registry, record, classification.receipt);
+        registry.resolve(record.operationId, classification.receipt);
         registry.forget(record.operationId);
-        window.dispatchEvent(new CustomEvent(RESEARCH_PENDING_EVENT, { detail: { operationId: record.operationId } }));
+        window.dispatchEvent(new CustomEvent(RESEARCH_PENDING_EVENT, {
+          detail: { operationId: record.operationId, target: record.command.target },
+        }));
         toast.success("变更已确认");
-      } else {
-        toast.info("操作仍未确认，请稍后再核对");
+        return;
       }
-    } catch (error) {
-      if (error instanceof ResearchRequestError) toast.info("操作仍未确认，请稍后再核对");
-      else toast.info("操作仍未确认，请稍后再核对");
+      if (classification.kind === "conflict" || classification.kind === "operation_conflict"
+          || classification.kind === "rejected") {
+        const draft = record.draft;
+        registry.release(record.operationId);
+        registry.forget(record.operationId);
+        window.dispatchEvent(new CustomEvent(RESEARCH_REPLAY_REJECTED_EVENT, {
+          detail: {
+            operationId: record.operationId,
+            target: record.command.target,
+            command: record.command,
+            code: classification.code,
+            kind: classification.kind,
+            draft,
+          },
+        }));
+        toast.info(classification.kind === "conflict"
+          ? "原操作已明确被拒绝，请重新读取并比较后再保存"
+          : classification.kind === "operation_conflict"
+            ? "操作编号冲突，已释放待确认"
+            : "原操作被拒绝，已释放待确认");
+        return;
+      }
+      toast.info("操作仍未确认，请稍后再核对");
+    } catch {
+      toast.info("操作仍未确认，请稍后再核对");
     } finally {
       setChecking(null);
     }
@@ -102,4 +146,11 @@ function describe(target: string): string {
   if (target === "preferences") return "关注偏好";
   if (target.startsWith("object:")) return "主题或问题";
   return "材料阅读记录";
+}
+
+export function replayCommandFromRecord(record: { command: unknown; draft?: string }): string | undefined {
+  if (record.command && typeof record.command === "object" && "operationId" in record.command) {
+    return String((record.command as { operationId: unknown }).operationId);
+  }
+  return undefined;
 }

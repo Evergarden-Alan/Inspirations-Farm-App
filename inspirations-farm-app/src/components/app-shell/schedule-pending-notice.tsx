@@ -5,6 +5,7 @@ import { useState } from "react";
 import { toast } from "@/components/app-shell/toast";
 import { useSchedulePending, useSchedulePendingRegistry } from "@/features/daily/schedule-pending-provider";
 import { getScheduleOperation, postScheduleCommand } from "@/lib/schedule-client";
+import { classifyScheduleReplay } from "@/features/daily/schedule-pending";
 
 /** Keeps an unconfirmed schedule command visible across routes. Never resends automatically. */
 export function SchedulePendingNotice() {
@@ -48,10 +49,15 @@ export function SchedulePendingNotice() {
         signal: new AbortController().signal,
         budgetMs: 3000,
       });
-      if (result.status === 200 && (result.data.state === "committed" || result.data.state === "duplicate")) {
+      const classification = classifyScheduleReplay(result);
+      if (classification.kind === "ok") {
         registry.clear(record.operationId);
         window.dispatchEvent(new CustomEvent("farm:schedule-updated"));
         toast.success("固定安排变更已确认");
+      } else if (classification.kind === "rejected") {
+        registry.clear(record.operationId);
+        window.dispatchEvent(new CustomEvent("farm:schedule-updated"));
+        toast.info("原操作被明确拒绝，已释放待确认；请重新读取后再修改");
       } else {
         toast.info("操作仍未确认，请稍后再核对");
       }
