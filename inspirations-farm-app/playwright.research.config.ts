@@ -9,13 +9,17 @@ const CORE_ORIGIN = "http://127.0.0.1:3111";
 const READ_TOKEN = "e2e-research-read";
 const WRITE_TOKEN = "e2e-research-write";
 const CORE_ROOT = join(mkdtempSync(join(tmpdir(), "farm-research-e2e-")), "store");
+// Explicit local repository substitute (never a dummy credential pointing at GitHub).
+const LOCAL_VAULT = "http://127.0.0.1:3188";
 import { mkdirSync } from "node:fs";
 mkdirSync(CORE_ROOT, { mode: 0o700 });
 const RESEARCH_MODE = process.env.RESEARCH_E2E_MODE ?? "enabled";
 
 function appEnv() {
   const base: Record<string, string> = {
-    GITHUB_PAT: "dummy-not-used",
+    GITHUB_API_BASE_URL: LOCAL_VAULT,
+    GITHUB_GRAPHQL_URL: `${LOCAL_VAULT}/graphql`,
+    GITHUB_PAT: "local-substitute-unused",
     REPO_OWNER: "synthetic",
     REPO_NAME: "synthetic",
     REPO_BRANCH: "main",
@@ -54,6 +58,12 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: [
+    {
+      command: "node tests/support/local-vault-stub.mjs 3188",
+      url: `${LOCAL_VAULT}/health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+    },
     {
       command: "node tests/support/mock-upstash-server.mjs 3121",
       url: "http://127.0.0.1:3121/__health",

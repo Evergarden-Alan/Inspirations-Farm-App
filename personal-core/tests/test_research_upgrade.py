@@ -53,7 +53,8 @@ class ResearchUpgradeTest(unittest.TestCase):
             self.assertEqual((live / DB).read_bytes(), original)
             with closing(connect(target, version=5)) as db:
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (5,))
-                self.assertEqual(inventory(db, 4), inventory(connect_tmp(live, 4), 4))
+                with closing(connect(live, version=4)) as live_db:
+                    self.assertEqual(inventory(db, 4), inventory(live_db, 4))
                 self.assertEqual(len([r for r in db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]), 30)
                 for table in RS_TABLES:
@@ -171,11 +172,6 @@ class ResearchUpgradeTest(unittest.TestCase):
             self.assertEqual(len(read_day(restored, '2026-12-31')['slots']), 1)
             self.assertEqual(page(restored, {'view': 'all'}, now)['matched'], 1)
             self.assertEqual(schedule_apply(restored, rule, now)['state'], 'duplicate')
-
-
-def connect_tmp(root, version):
-    from farm_core.store import connect as _connect
-    return _connect(root, version=version)
 
 
 def inventory_one(root, version):

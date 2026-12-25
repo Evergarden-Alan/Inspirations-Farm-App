@@ -1,7 +1,17 @@
 "use client";
 
-import type { ResearchObject, ResearchPage, ResearchPageItem } from "@/lib/research-contract";
+import type { ResearchObject, ResearchPage, ResearchPageItem, ResearchPreferences } from "@/lib/research-contract";
 import type { ResearchViewId } from "./query";
+import {
+  briefSummaryText,
+  cardGroundedText,
+  levelLabel,
+  localizedLabel,
+  reasonLabel,
+  sourceSummary,
+  statusLabel,
+  typeLabel,
+} from "./research-labels";
 
 const TABS: Array<{ id: ResearchViewId; label: string }> = [
   { id: "brief", label: "简报" },
@@ -10,9 +20,6 @@ const TABS: Array<{ id: ResearchViewId; label: string }> = [
   { id: "saved", label: "收藏" },
   { id: "linked", label: "已关联" },
 ];
-
-const MODE_LABEL: Record<string, string> = { deep: "研究精读", light: "视野轻读", news: "机构资讯" };
-const REASON_LABEL: Record<string, string> = { direct: "命中关注", bridge: "方法关联", explore: "视野拓展" };
 
 export function BriefList({
   page,
@@ -23,6 +30,8 @@ export function BriefList({
   refreshing,
   writeEnabled,
   busyTarget,
+  preferences,
+  onOpenPreferences,
   linkedOid,
   linkedPickOpen,
   linkedObjects,
@@ -47,6 +56,8 @@ export function BriefList({
   refreshing: boolean;
   writeEnabled: boolean;
   busyTarget: string | null;
+  preferences: ResearchPreferences | null;
+  onOpenPreferences: () => void;
   linkedOid: string | null;
   linkedPickOpen: boolean;
   linkedObjects: ResearchObject[];
@@ -66,6 +77,7 @@ export function BriefList({
   const latest = page?.latest ?? null;
   const issue = page?.issue ?? null;
   const lastUsable = page?.lastUsable ?? null;
+  const bookmarks = (page?.items ?? []).filter((item) => item.stage >= 1 && item.stage <= 6 && !item.finished);
   return (
     <div className="space-y-3">
       <section className="farm-research-hero relative overflow-hidden rounded-[1.4rem] border border-[var(--farm-line)] bg-[var(--farm-green-soft)] px-5 py-5 sm:px-8">
@@ -85,24 +97,39 @@ export function BriefList({
                 : "border-[var(--farm-line)] bg-[var(--farm-paper)] text-[var(--farm-text)]"
           }`}
         >
-          {latest.status === "failed" ? (
-            <p>
-              今日未能获取新简报
-              {issue && issue.day !== latest.day ? ` · 这里保留的是 ${issue.day} 日的上一期` : ""}
-              {lastUsable ? ` · 上次可用期 ${lastUsable.day}` : " · 暂无历史可用期"}
-            </p>
-          ) : latest.status === "partial" ? (
-            <p>
-              部分来源未完成（{latest.sources.filter((s) => s.status === "ok").length} / {latest.sources.length} 个来源完成）
-              · 以下是已取得的材料，不代表全部。
-            </p>
-          ) : (
-            <p>
-              {latest.sources.length} 个来源完成 · {latest.sources.map((s) => `${s.source} ${s.status === "ok" ? "完成" : s.status}`).join(" ")}
-            </p>
-          )}
+          {(() => {
+            const summary = sourceSummary(latest);
+            return latest.status === "failed" ? (
+              <p>
+                今日未能获取新简报
+                {issue && issue.day !== latest.day ? ` · 这里保留的是 ${issue.day} 日的上一期` : ""}
+                {lastUsable ? ` · 上次可用期 ${lastUsable.day}` : " · 暂无历史可用期"}
+                <span className="block text-xs opacity-80">{summary.text}</span>
+              </p>
+            ) : latest.status === "partial" ? (
+              <p>
+                部分来源未完成（{summary.text}）· 以下是已取得的材料，不代表全部。
+                <span className="mt-1 block text-xs opacity-80">
+                  {summary.perSource.map((s) => `${s.label} ${statusLabel(s.status)}`).join(" · ")}
+                </span>
+              </p>
+            ) : (
+              <p>
+                {summary.text}
+                <span className="mt-1 block text-xs opacity-80">
+                  {summary.perSource.map((s) => `${s.label} ${statusLabel(s.status)}`).join(" · ")}
+                </span>
+              </p>
+            );
+          })()}
           <p className="mt-1 text-xs opacity-80">
-            {page?.items.length ?? 0} 条 · 检查日 {latest.day}
+            {briefSummaryText({
+              latest,
+              itemsCount: page?.items.length ?? 0,
+              hasNext: Boolean(page?.next),
+              totalKnown: page && !page.next ? page.items.length : null,
+            })}
+            {" "}· 检查日 {latest.day}
           </p>
         </div>
       )}
@@ -203,15 +230,15 @@ export function BriefList({
               >
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="rounded-md bg-[var(--farm-green-soft)] px-2 py-0.5 font-semibold text-[var(--farm-green)]">
-                    {MODE_LABEL[item.mode] ?? item.mode}
+                    {localizedLabel(item.mode)}
                   </span>
                   {item.reason && (
                     <span className="rounded-md bg-[var(--farm-paper-deep)] px-2 py-0.5 text-[var(--farm-text)]">
-                      {REASON_LABEL[item.reason] ?? item.reason}
+                      {reasonLabel(item.reason)}
                     </span>
                   )}
                   <span className="text-[var(--farm-muted)]">
-                    {item.type} · {item.level}
+                    {typeLabel(item.type)} · {levelLabel(item.level)}
                   </span>
                   {withdrawn && (
                     <span className="rounded-md bg-[var(--farm-warning-bg)] px-2 py-0.5 text-[var(--farm-warning)]">已撤回或不可展示</span>
@@ -226,11 +253,9 @@ export function BriefList({
                     {item.title || (withdrawn ? "材料已撤回" : "（无标题）")}
                   </button>
                 </h2>
-                {item.why && item.why.blocks.length > 0 && (
-                  <p className="mt-1 text-sm text-[var(--farm-text)]">
-                    {item.why.blocks[0].text}
-                  </p>
-                )}
+                <p className="mt-1 text-sm text-[var(--farm-text)]">
+                  {cardGroundedText({ why: item.why, reason: item.reason })}
+                </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   {item.why && item.why.matches.length > 0 && (
                     <span className="text-xs text-[var(--farm-muted)]">
@@ -295,9 +320,25 @@ export function BriefList({
         <aside className="space-y-3">
           <section className="rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-4">
             <h2 className="farm-display text-base font-semibold text-[var(--farm-ink)]">精读书签</h2>
-            <p className="mt-1 text-xs text-[var(--farm-muted)]">
-              精读可以随时停下，下次从原来的位置继续。
-            </p>
+            {bookmarks.length === 0 ? (
+              <p className="mt-1 text-xs text-[var(--farm-muted)]">
+                {page?.items.length ? "本页暂无进行中的精读。" : "精读可以随时停下，下次从原来的位置继续。"}
+              </p>
+            ) : (
+              <ul className="mt-1 space-y-1 text-xs text-[var(--farm-text)]">
+                {bookmarks.map((bookmark) => (
+                  <li key={`${bookmark.wid}:${bookmark.vid}`}>
+                    <button
+                      type="button"
+                      className="text-left underline-offset-2 hover:underline"
+                      onClick={() => onOpen({ wid: bookmark.wid, vid: bookmark.vid })}
+                    >
+                      {bookmark.title || "（无标题）"} · 第 {bookmark.stage} 阶段
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <button
               type="button"
               className="mt-2 min-h-11 text-sm text-[var(--farm-green)] underline"
@@ -308,9 +349,30 @@ export function BriefList({
           </section>
           <section className="rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-4">
             <h2 className="farm-display text-base font-semibold text-[var(--farm-ink)]">我的关注</h2>
-            <p className="mt-1 text-xs text-[var(--farm-muted)]">
-              优先级决定多常看到，读法决定打开后怎么读。单篇切换不会改变整个方向的读法。
-            </p>
+            {preferences ? (
+              <div className="mt-1 space-y-1 text-xs text-[var(--farm-text)]">
+                <p>
+                  {preferences.config.interests.length
+                    ? `已配置 ${preferences.config.interests.length} 个方向 · ${preferences.config.interests.filter((i) => !i.paused).length} 个生效`
+                    : "尚未配置关注方向，当前只按公共速览展示。"}
+                </p>
+                <p className="text-[var(--farm-muted)]">
+                  直接关注 {preferences.config.mix[0]}% · 可能需要 {preferences.config.mix[1]}% · 视野拓展 {preferences.config.mix[2]}% · 每期 {preferences.config.limit} 条
+                </p>
+                {preferences.config.mix[0] === 0 && (
+                  <p className="text-[var(--farm-warning)]">「明确关注」占比为 0：关注项只在资料库匹配，不进入直接推荐。</p>
+                )}
+              </div>
+            ) : (
+              <p className="mt-1 text-xs text-[var(--farm-muted)]">优先级决定多常看到，读法决定打开后怎么读。</p>
+            )}
+            <button
+              type="button"
+              className="mt-2 min-h-11 text-sm text-[var(--farm-green)] underline"
+              onClick={onOpenPreferences}
+            >
+              {preferences ? "编辑关注设置 →" : "查看关注设置 →"}
+            </button>
           </section>
         </aside>
       </div>

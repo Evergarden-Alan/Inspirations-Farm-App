@@ -154,6 +154,11 @@ export function PreferencesEditor({
       <section className="rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-4">
         <h2 className="farm-display text-lg font-semibold text-[var(--farm-ink)]">选题比例</h2>
         <p className="mt-1 text-xs text-[var(--farm-muted)]">是偏好，不是每日配额。三个数字为非负整数且合计 100%。</p>
+        {Number(draft.mix[0]) === 0 && draft.interests.length > 0 && (
+          <p className="mt-2 rounded-xl border border-[var(--farm-warning-line)] bg-[var(--farm-warning-bg)] px-3 py-2 text-xs text-[var(--farm-warning)]" role="status">
+            当前未启用「明确关注」比例：关注项只在资料库匹配，不进入直接推荐。如需直接推荐，请把第一项设为大于 0，三项合计 100。
+          </p>
+        )}
         <div className="mt-2 grid gap-2 sm:grid-cols-3">
           {[
             ["明确关注", 0],

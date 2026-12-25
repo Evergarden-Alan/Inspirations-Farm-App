@@ -8,7 +8,7 @@ import {
   envScheduleAdapter,
 } from "../src/lib/schedule-handler.ts";
 
-function makeRequest(url, { method = "GET", body, signal } = {}) {
+function makeRequest(url, { body, signal } = {}) {
   const parsed = new URL(url);
   const raw = body === undefined ? undefined : JSON.stringify(body);
   return {

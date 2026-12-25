@@ -30,8 +30,33 @@ test("invalid mix, empty label, duplicate and too many terms are rejected before
   assert.equal(validateDraft({ ...draft, interests: [draft.interests[0], { ...draft.interests[1], label: " 记忆 " }] }).ok, false);
   assert.equal(validateDraft({ ...draft, interests: [{ ...draft.interests[0], label: "" }] }).ok, false);
   assert.equal(parseTerms("a、b,c，d;e\nf").length, 6);
-  assert.equal(parseTerms(Array.from({ length: 20 }, (_, i) => `t${i}`).join(",")).length, 12);
+  // Formal contract: >12 terms is rejected before sending, never silently truncated.
+  assert.equal(parseTerms(Array.from({ length: 20 }, (_, i) => `t${i}`).join(",")).length, 20);
   assert.equal(validateDraft({ ...draft, interests: [{ ...draft.interests[0], terms: "" }] }).ok, false);
+  const tooManyTerms = Array.from({ length: 13 }, (_, i) => `t${i}`).join(",");
+  const tooMany = validateDraft({ ...draft, interests: [{ ...draft.interests[0], terms: tooManyTerms }] });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.error, /最多 12/);
+  const longLabel = validateDraft({ ...draft, interests: [{ ...draft.interests[0], label: "字".repeat(81) }] });
+  assert.equal(longLabel.ok, false);
+  const longTerm = validateDraft({ ...draft, interests: [{ ...draft.interests[0], terms: "词".repeat(81) }] });
+  assert.equal(longTerm.ok, false);
+  const control = validateDraft({ ...draft, interests: [{ ...draft.interests[0], label: "记忆\u0007" }] });
+  assert.equal(control.ok, false);
+  const tooManyInterests = validateDraft({
+    ...draft,
+    interests: Array.from({ length: 65 }, (_, i) => ({ ...draft.interests[0], id: `id-${i}`, label: `方向${i}` })),
+  });
+  assert.equal(tooManyInterests.ok, false);
+  const bigConfig = validateDraft({
+    ...draft,
+    interests: Array.from({ length: 40 }, (_, i) => ({
+      ...draft.interests[0], id: "a", label: `方向${i}`,
+      terms: Array.from({ length: 12 }, (_, j) => `${"词".repeat(70)}${i}-${j}`).join("、"),
+    })),
+  });
+  assert.equal(bigConfig.ok, false);
+  assert.match(bigConfig.error, /过大/);
 });
 
 test("public query match shows local-only match and pause removes the reason", () => {

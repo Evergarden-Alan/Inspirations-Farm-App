@@ -1,5 +1,6 @@
 import type { ResearchDetail, ResearchGuideBlock, ResearchObject } from "@/lib/research-contract";
 import { draftKey, stepTitle, type DraftMap } from "./reading-model";
+import { modeLabelZh, reasonLabel } from "./research-labels";
 
 export interface PreviewBlock {
   kind: string;
@@ -53,7 +54,7 @@ export function previewReading(
   const sourceBlocks = current.payload ? visibleBlocks(detail, current.vid) : [];
   const machineBlocks: PreviewBlock[] = [];
   if (detail.card && !withdrawn && current.payload) {
-    machineBlocks.push({ kind: "explanation", text: `推荐理由：${detail.card.reason}；读法：${detail.card.mode}`, refs: [] });
+    machineBlocks.push({ kind: "explanation", text: `推荐理由：${reasonLabel(detail.card.reason)}；读法：${modeLabelZh(detail.card.mode)}`, refs: [] });
   }
   const personal: PreviewBlock[] = [];
   const wid = detail.work.wid;

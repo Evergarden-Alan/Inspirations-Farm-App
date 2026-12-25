@@ -111,6 +111,8 @@ export function ResearchView({
   const draftStore = useResearchDraftStore();
   const drafts: DraftMap = useResearchDrafts();
   const lastScrollRef = useRef(0);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const previousWidRef = useRef<string | null>(null);
   const awaitingSnapshotRef = useRef(false);
   const preferencesRequestRef = useRef(0);
   const objectsRequestRef = useRef(0);
@@ -120,14 +122,19 @@ export function ResearchView({
 
   const list = useResearchList(researchEnabled, query);
   const listReloadRef = useRef(list.reload);
+  const listSnapshotRef = useRef<string | null>(null);
   useEffect(() => {
     listReloadRef.current = list.reload;
-  }, [list.reload]);
+    listSnapshotRef.current = list.page?.snapshot ?? null;
+  }, [list.reload, list.page?.snapshot]);
   const onSnapshotChanged = useCallback(() => {
     awaitingSnapshotRef.current = true;
     listReloadRef.current();
   }, []);
   const detailState = useResearchDetail(researchEnabled, query.wid, query.vid, detailSnapshot, onSnapshotChanged);
+  const refreshDetail = useCallback((nextSnapshot?: string | null) => {
+    detailState.refresh(nextSnapshot ?? listSnapshotRef.current);
+  }, [detailState]);
 
   useEffect(() => {
     if (!awaitingSnapshotRef.current || !list.page?.snapshot) return;
@@ -225,14 +232,14 @@ export function ResearchView({
       if (record.command.target === "preferences") void loadPreferences();
       else if (record.command.target.startsWith("object:")) void loadObjects();
       else {
-        detailState.refresh(null);
+        refreshDetail();
         list.reload();
       }
       registry.forget(operationId);
     };
     window.addEventListener(RESEARCH_PENDING_EVENT, onResolved);
     return () => window.removeEventListener(RESEARCH_PENDING_EVENT, onResolved);
-  }, [detailState, list, registry, loadPreferences, loadObjects]);
+  }, [detailState, list, registry, loadPreferences, loadObjects, refreshDetail]);
 
 
   function updateQuery(patch: Partial<ResearchQuery>, opts: { push?: boolean } = {}) {
@@ -291,6 +298,9 @@ export function ResearchView({
 
   function openWork(item: { wid: string; vid: string }) {
     lastScrollRef.current = typeof window !== "undefined" ? window.scrollY : 0;
+    triggerRef.current = typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
     const iid = query.view === "brief" ? list.page?.issue?.iid ?? null : null;
     setDetailSnapshot(list.page?.snapshot ?? null);
     setConflict(null);
@@ -300,10 +310,30 @@ export function ResearchView({
 
   function backToList() {
     updateQuery({ wid: null, vid: null, iid: null, mode: null });
-    if (typeof window !== "undefined") {
-      requestAnimationFrame(() => window.scrollTo({ top: lastScrollRef.current }));
-    }
+    restoreListPosition();
   }
+
+  function restoreListPosition() {
+    if (typeof window === "undefined") return;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: lastScrollRef.current });
+      const trigger = triggerRef.current;
+      if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+      triggerRef.current = null;
+    });
+  }
+
+  useEffect(() => {
+    const previous = previousWidRef.current;
+    previousWidRef.current = query.wid;
+    if (!previous || query.wid) return;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: lastScrollRef.current });
+      const trigger = triggerRef.current;
+      if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+      triggerRef.current = null;
+    });
+  }, [query.wid]);
 
   function markConflictCoordinate(command: ResearchCommand, localText: string) {
     setConflict({
@@ -345,7 +375,7 @@ export function ResearchView({
       if (result.code === "REVISION_CONFLICT") {
         markConflictCoordinate(command, opts.draft ?? "");
         toast.info("内容已更新，请核对后重试");
-        if (command.target.startsWith("work:")) detailState.refresh(null);
+        if (command.target.startsWith("work:")) refreshDetail();
         list.reload();
         return "conflict";
       }
@@ -384,6 +414,22 @@ export function ResearchView({
     return (
       <div className="farm-panel rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-6 text-sm text-[var(--farm-muted)]" role="status">
         科研功能尚未启用。
+      </div>
+    );
+  }
+
+  if (screen === "preferences" && !preferences) {
+    return (
+      <div className="space-y-3">
+        <button type="button" onClick={() => setScreen("list")} className="min-h-11 text-sm text-[var(--farm-green)] underline">← 取消并返回</button>
+        {preferenceError ? (
+          <p className="farm-alert-error px-3 py-2 text-xs" role="alert">
+            {preferenceError}
+            <button type="button" onClick={() => void loadPreferences()} className="ml-2 underline">重新读取</button>
+          </p>
+        ) : (
+          <p className="py-6 text-center text-sm text-[var(--farm-muted)]" role="status">正在读取关注配置…</p>
+        )}
       </div>
     );
   }
@@ -453,7 +499,7 @@ export function ResearchView({
                   notes: detail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text } : n)),
                 },
               });
-              detailState.refresh(null);
+              refreshDetail();
               list.reload();
               toast.success("已保存当前阶段");
             },
@@ -497,6 +543,7 @@ export function ResearchView({
           <button
             type="button"
             onClick={() => {
+              setPreferences(null);
               setScreen("preferences");
             }}
             className="min-h-11 rounded-xl border border-[var(--farm-line)] bg-[var(--farm-paper)] px-3 text-sm text-[var(--farm-ink)]"
@@ -510,7 +557,7 @@ export function ResearchView({
           detail={detail}
           status={detailState.status}
           errorCode={detailState.errorCode}
-          writeEnabled={writeEnabled}
+          writeEnabled={writeEnabled && !list.stale && !list.refreshing && detailState.status !== "failed"}
           busy={Boolean(busyTarget)}
           savingLabel={savingLabel}
           draft={detailDraft}
@@ -519,7 +566,7 @@ export function ResearchView({
           viewMode={activeTempMode}
           conflict={detailConflict}
           onBack={backToList}
-          onRetry={() => detailState.refresh(detailSnapshot)}
+          onRetry={() => refreshDetail(listSnapshotRef.current)}
           onMode={(mode) => {
             if (!detail) return;
             if (mode === "light" && shouldAskBeforeSwitch(
@@ -546,7 +593,7 @@ export function ResearchView({
                   ...detail,
                   library: { ...detail.library, revision: receipt.revision, mode },
                 });
-                detailState.refresh(null);
+                refreshDetail();
                 list.reload();
               },
             });
@@ -563,7 +610,7 @@ export function ResearchView({
                   ...detail,
                   library: { ...detail.library, revision: receipt.revision, mode: null },
                 });
-                detailState.refresh(null);
+                refreshDetail();
               },
             });
           }}
@@ -575,7 +622,7 @@ export function ResearchView({
             void runCommand(command, {
               busyKey: detail.work.wid,
               onSuccess: () => {
-                detailState.refresh(null);
+                refreshDetail();
                 list.reload();
               },
             });
@@ -600,7 +647,7 @@ export function ResearchView({
                   draft: submittedText,
                   onSuccess: (receipt) => {
                     applySavedNote(detail, wid, vid, step, submittedText, receipt.revision);
-                    detailState.refresh(null);
+                    refreshDetail();
                     list.reload();
                     toast.success("已保存当前阶段");
                   },
@@ -643,7 +690,7 @@ export function ResearchView({
               const current = viewStateRef.current;
               if (current.wid !== wid || current.vid !== vid || current.step !== step) {
                 setSavingLabel(null);
-                detailState.refresh(null);
+                refreshDetail();
                 list.reload();
                 toast.info("记录已保存；页面已切换，书签未移动");
                 return;
@@ -664,7 +711,7 @@ export function ResearchView({
                       [draftKey(wid, vid, 0)]: { step: nextStep, text: "", dirty: false, originalText: "", baseRevision: receipt.revision },
                     });
                   }
-                  detailState.refresh(null);
+                  refreshDetail();
                   list.reload();
                   toast.success("已保存并移动到下一阶段");
                 },
@@ -674,7 +721,7 @@ export function ResearchView({
                   ? "记录已存，书签移动结果待确认；可在上方核对第二条命令"
                   : "记录已存，书签未移动";
                 toast.info(message);
-                detailState.refresh(null);
+                refreshDetail();
                 list.reload();
               }
               setSavingLabel(null);
@@ -686,7 +733,7 @@ export function ResearchView({
             const command = readingBooleanCommand(detail.work.wid, "setOriginal", detail.current.vid, value, detail.library.revision);
             void runCommand(command, {
               busyKey: detail.work.wid,
-              onSuccess: () => detailState.refresh(null),
+              onSuccess: () => refreshDetail(),
             });
           }}
           onLightDone={(value) => {
@@ -694,7 +741,7 @@ export function ResearchView({
             const command = readingBooleanCommand(detail.work.wid, "setLightDone", detail.current.vid, value, detail.library.revision);
             void runCommand(command, {
               busyKey: detail.work.wid,
-              onSuccess: () => detailState.refresh(null),
+              onSuccess: () => refreshDetail(),
             });
           }}
           onFinished={(value) => {
@@ -708,7 +755,7 @@ export function ResearchView({
             void runCommand(command, {
               busyKey: detail.work.wid,
               onSuccess: () => {
-                detailState.refresh(null);
+                refreshDetail();
                 list.reload();
               },
             });
@@ -728,7 +775,7 @@ export function ResearchView({
             void runCommand(command, {
               busyKey: detail.work.wid,
               onSuccess: () => {
-                detailState.refresh(null);
+                refreshDetail();
                 void loadObjects();
               },
             });
@@ -738,11 +785,16 @@ export function ResearchView({
         <BriefList
           page={list.page}
           view={query.view}
+          preferences={preferences}
+          onOpenPreferences={() => {
+            setPreferences(null);
+            setScreen("preferences");
+          }}
           status={list.status}
           error={list.error}
           stale={list.stale}
           refreshing={list.refreshing}
-          writeEnabled={writeEnabled && !list.stale}
+          writeEnabled={writeEnabled && !list.stale && !list.refreshing && list.status === "ready"}
           busyTarget={busyTarget}
           linkedOid={query.oid}
           linkedPickOpen={linkedPickOpen}
@@ -816,7 +868,7 @@ export function ResearchView({
             busyKey: detail.work.wid,
             onSuccess: () => {
               setLinkOpen(false);
-              detailState.refresh(null);
+              refreshDetail();
               void loadObjects();
               toast.success("已关联");
             },
@@ -836,7 +888,7 @@ export function ResearchView({
               busyKey: detail.work.wid,
               onSuccess: () => {
                 setLinkOpen(false);
-                detailState.refresh(null);
+                refreshDetail();
                 void loadObjects();
                 toast.success("已关联");
               },

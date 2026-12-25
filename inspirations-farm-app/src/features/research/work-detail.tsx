@@ -5,6 +5,7 @@ import { EvidencePanel } from "./evidence-panel";
 import { LightRead } from "./light-read";
 import { StudyReader, type StudyDraftState } from "./study-reader";
 import { modeLabel } from "./study-actions";
+import { levelLabel, modeLabelZh, reasonLabel, typeLabel } from "./research-labels";
 
 export function WorkDetail({
   detail,
@@ -119,7 +120,7 @@ export function WorkDetail({
           {modeLabel(mode)}
         </span>
         <span className="text-[var(--farm-muted)]">
-          {payload?.type ?? detail.work.kind} · {detail.current.level} · {detail.current.edition}
+          {typeLabel(payload?.type ?? detail.work.kind)} · {levelLabel(detail.current.level)} · {detail.current.edition}
         </span>
         {withdrawn && (
           <span className="rounded-md bg-[var(--farm-warning-bg)] px-2 py-0.5 text-[var(--farm-warning)]">已撤回或不可展示</span>
@@ -141,7 +142,7 @@ export function WorkDetail({
       )}
       {card && (
         <p className="text-xs text-[var(--farm-muted)]">
-          推荐理由：{card.reason} · 本期读法：{card.mode}
+          推荐理由：{reasonLabel(card.reason)} · 本期读法：{modeLabelZh(card.mode)}
         </p>
       )}
       {otherVersions.length > 0 && (
@@ -151,7 +152,7 @@ export function WorkDetail({
             {detail.versions.map((version) => (
               <li key={version.vid} className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {version.edition} · {version.level} · {version.status}
+                  {version.edition} · {levelLabel(version.level)} · {version.status === "withdrawn" ? "已撤回" : version.status === "check" ? "待核对" : "正常"}
                   {version.vid === detail.current.vid ? " · 当前" : ""}
                 </span>
                 {version.vid !== detail.current.vid && (

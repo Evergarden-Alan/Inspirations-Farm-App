@@ -2,11 +2,7 @@
 
 import type { ResearchDetail } from "@/lib/research-contract";
 
-const LEVEL_LABEL: Record<string, string> = {
-  citation: "仅题录",
-  abstract: "可用摘要",
-  full: "有全文依据",
-};
+import { levelLabel, reviewLabel, typeLabel } from "./research-labels";
 
 export function EvidencePanel({ detail }: { detail: ResearchDetail }) {
   const payload = detail.current.payload;
@@ -16,7 +12,7 @@ export function EvidencePanel({ detail }: { detail: ResearchDetail }) {
     <section className="space-y-3 rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-4" aria-label="材料与证据">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="rounded-md bg-[var(--farm-green-soft)] px-2 py-0.5 font-semibold text-[var(--farm-green)]">
-          {LEVEL_LABEL[detail.current.level] ?? detail.current.level}
+          {levelLabel(detail.current.level)}
         </span>
         <span className="text-[var(--farm-muted)]">版本：{detail.current.edition}</span>
       </div>
@@ -32,7 +28,7 @@ export function EvidencePanel({ detail }: { detail: ResearchDetail }) {
           </p>
           <dl className="grid gap-1 text-xs text-[var(--farm-muted)] sm:grid-cols-2">
             <div>来源：{payload.source}</div>
-            <div>类型：{payload.type} · 审阅：{payload.review}</div>
+            <div>类型：{typeLabel(payload.type)} · 审阅：{reviewLabel(payload.review)}</div>
             <div>发表：{payload.published ?? "未知"}</div>
             <div>更新：{payload.updated ?? "未知"}</div>
           </dl>

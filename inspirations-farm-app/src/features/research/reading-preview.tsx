@@ -5,11 +5,12 @@ import { createPortal } from "react-dom";
 import { useModalFocus } from "@/lib/modal-focus";
 import { toast } from "@/components/app-shell/toast";
 import type { ReadingPreview } from "./preview";
+import { levelLabel } from "./research-labels";
 
 function previewText(preview: ReadingPreview): string {
   const lines = [
     `# ${preview.title}`,
-    `版本：${preview.version} · 等级：${preview.level}${preview.withdrawn ? " · 已撤回" : ""}`,
+    `版本：${preview.version} · 等级：${levelLabel(preview.level)}${preview.withdrawn ? " · 已撤回" : ""}`,
     "",
   ];
   for (const section of preview.sections) {
@@ -78,7 +79,7 @@ export function ReadingPreviewDialog({
         <div className="mt-3 space-y-2 text-sm">
           <h3 className="farm-display text-base font-semibold text-[var(--farm-ink)]">{preview.title}</h3>
           <p className="text-xs text-[var(--farm-muted)]">
-            版本 {preview.version} · {preview.level}{preview.withdrawn ? " · 已撤回（来源内容隐藏）" : ""}{preview.draft ? " · 含未保存草稿" : ""}
+            版本 {preview.version} · {levelLabel(preview.level)}{preview.withdrawn ? " · 已撤回（来源内容隐藏）" : ""}{preview.draft ? " · 含未保存草稿" : ""}
           </p>
           {preview.sections.map((section) => (
             <section key={section.key} className="rounded-xl border border-[var(--farm-line)] p-3">
