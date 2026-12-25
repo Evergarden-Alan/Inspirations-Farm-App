@@ -181,6 +181,7 @@ async function forward<T>(
   method: string,
   validate: (x: unknown) => T,
   opts: { signal?: AbortSignal; budgetMs?: number; body?: unknown },
+  verify?: (result: T) => void,
 ): Promise<Response> {
   const controller = new AbortController();
   const budget = opts.budgetMs ?? (method === "POST" ? 3000 : 1500);
@@ -217,7 +218,14 @@ async function forward<T>(
     } catch {
       return json(503, { ok: false, code: "RESEARCH_UNAVAILABLE" });
     }
-    return json(200, validate(data));
+    let result: T;
+    try {
+      result = validate(data);
+      if (verify) verify(result);
+    } catch {
+      return json(503, { ok: false, code: "RESEARCH_UNAVAILABLE" });
+    }
+    return json(200, result);
   } catch {
     return json(503, { ok: false, code: "RESEARCH_UNAVAILABLE" });
   } finally {
@@ -259,9 +267,18 @@ export async function handleResearch(
     } catch {
       return json(400, { ok: false, code: "INVALID_INPUT" });
     }
+    const params = new URLSearchParams(query);
+    const requestedVid = params.get("vid");
+    const requestedIid = params.get("iid");
     return forward(adapter, `/v1/research/works/${target.wid}${query ? `?${query}` : ""}`, "GET", validateResearchDetail, {
       signal: request.signal,
       budgetMs: deps.budgetMs,
+    }, (detail) => {
+      if (detail.work.wid !== target.wid) throw new Error("detail_wid_mismatch");
+      if (requestedVid !== null && detail.current.vid !== requestedVid) throw new Error("detail_vid_mismatch");
+      if (requestedIid !== null && detail.card !== null && detail.card.iid !== requestedIid) {
+        throw new Error("detail_iid_mismatch");
+      }
     });
   }
   if (target.kind === "preferences") {
@@ -293,6 +310,8 @@ export async function handleResearch(
     return forward(adapter, `/v1/research/operations/${target.operationId}`, "GET", validateResearchReceipt, {
       signal: request.signal,
       budgetMs: deps.budgetMs,
+    }, (receipt) => {
+      if (receipt.operationId !== target.operationId) throw new Error("receipt_operation_mismatch");
     });
   }
   // commands
@@ -326,5 +345,10 @@ export async function handleResearch(
     signal: request.signal,
     budgetMs: deps.budgetMs,
     body: command,
+  }, (receipt) => {
+    if (receipt.operationId !== command.operationId) throw new Error("receipt_operation_mismatch");
+    if (receipt.target !== command.target) throw new Error("receipt_target_mismatch");
+    if (receipt.action !== command.action) throw new Error("receipt_action_mismatch");
+    if (receipt.revision !== command.expectedRevision + 1) throw new Error("receipt_revision_mismatch");
   });
 }

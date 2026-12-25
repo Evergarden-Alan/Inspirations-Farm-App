@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { handleResearch, envResearchAdapter } from "../src/lib/research-handler.ts";
-import { postResearchCommand, readResearchDetail, readResearchPage, ResearchRequestError } from "../src/lib/research-client.ts";
+import { postResearchCommand, readResearchDetail, readResearchPage, readResearchReceipt, ResearchRequestError } from "../src/lib/research-client.ts";
 
 const contract = JSON.parse(
   readFileSync(new URL("../../personal-core/tests/fixtures/research/contract.json", import.meta.url), "utf8"),
@@ -100,6 +100,8 @@ test("read routes validate query, paths and only forward fixed core paths", asyn
 
 test("commands validate body and map conflicts without retry", async () => {
   let calls = 0;
+  const matching = (body) => ({ ...contract.receipt, operationId: body.operationId, target: body.target,
+    action: body.action, revision: body.expectedRevision + 1 });
   const adapter = async (path, init) => {
     calls++;
     assert.equal(path, "/v1/research/commands");
@@ -107,12 +109,12 @@ test("commands validate body and map conflicts without retry", async () => {
     if (init.body.operationId === "00000000-0000-4000-8000-0000000000aa") {
       return Response.json({ error: "revision_conflict", code: "REVISION_CONFLICT" }, { status: 409 });
     }
-    return Response.json(contract.receipt);
+    return Response.json(matching(init.body));
   };
   const deps = { guard: () => null, enabled: true, writeEnabled: true, adapter };
   const ok = await handleResearch(req("http://x/api/research/commands", { body: contract.command }), { kind: "commands" }, deps);
   assert.equal(ok.status, 200);
-  assert.equal((await ok.json()).operationId, contract.receipt.operationId);
+  assert.equal((await ok.json()).operationId, contract.command.operationId);
   const conflict = await handleResearch(req("http://x/api/research/commands", { body: { ...contract.command, operationId: "00000000-0000-4000-8000-0000000000aa" } }), { kind: "commands" }, deps);
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).code, "REVISION_CONFLICT");
@@ -178,9 +180,29 @@ test("env adapter requires all server-side config and write token for writes", a
 });
 
 test("research client validates responses, maps conflicts and bounds failure", async () => {
-  const opts = { request: async (url) => url.endsWith("/commands") ? Response.json(contract.receipt) : Response.json(contract.page), signal: new AbortController().signal };
+  const matching = { ...contract.receipt, operationId: contract.command.operationId,
+    target: contract.command.target, action: contract.command.action,
+    revision: contract.command.expectedRevision + 1 };
+  const opts = {
+    request: async (url) => {
+      if (url.endsWith("/commands")) return Response.json(matching);
+      if (url.includes("/works/")) return Response.json(contract.detail);
+      return Response.json(contract.page);
+    },
+    signal: new AbortController().signal,
+  };
   assert.equal((await readResearchPage("http://x/api/research", opts)).items.length, contract.page.items.length);
   assert.equal((await postResearchCommand("http://x/api/research/commands", contract.command, opts)).status, 200);
+  // A mismatched receipt is an unknown result, never unlocked success.
+  for (const patch of [{ operationId: "00000000-0000-4000-8000-0000000000ff" }, { target: `work:${"0".repeat(8)}-0000-4000-8000-0000000000ff` },
+    { action: "setFlags" }, { revision: matching.revision + 1 }]) {
+    await assert.rejects(
+      postResearchCommand("http://x/api/research/commands", contract.command, {
+        ...opts, request: async () => Response.json({ ...matching, ...patch }),
+      }),
+      (err) => err instanceof ResearchRequestError && err.code === "RESEARCH_UNAVAILABLE",
+    );
+  }
   const conflict = await postResearchCommand("http://x/api/research/commands", contract.command, {
     ...opts,
     request: async () => Response.json({ error: "revision_conflict", code: "REVISION_CONFLICT" }, { status: 409 }),
@@ -188,6 +210,22 @@ test("research client validates responses, maps conflicts and bounds failure", a
   assert.deepEqual(conflict, { status: 409, code: "REVISION_CONFLICT" });
   await assert.rejects(
     readResearchDetail("http://x/api/research/works/x", { ...opts, request: async () => Response.json({ ...contract.detail, versions: [{ bad: 1 }] }) }),
+    (err) => err instanceof ResearchRequestError,
+  );
+  // Detail wid mismatch is treated as unavailable.
+  await assert.rejects(
+    readResearchDetail(`http://x/api/research/works/${"00000000-0000-4000-8000-0000000000ff"}`,
+      { ...opts, request: async () => Response.json(contract.detail) }),
+    (err) => err instanceof ResearchRequestError,
+  );
+  await assert.rejects(
+    readResearchDetail(`http://x/api/research/works/${contract.detail.work.wid}?vid=${"00000000-0000-4000-8000-0000000000ff"}`,
+      { ...opts, request: async () => Response.json(contract.detail) }),
+    (err) => err instanceof ResearchRequestError,
+  );
+  await assert.rejects(
+    readResearchReceipt(`http://x/api/research/operations/${"00000000-0000-4000-8000-0000000000ff"}`,
+      { ...opts, request: async () => Response.json(contract.receipt) }),
     (err) => err instanceof ResearchRequestError,
   );
 });

@@ -163,7 +163,7 @@ def make_research_app(root, authorize, clock):
                 if readiness(root)[0] != 200:
                     return reply(503, {'error': 'unavailable'})
                 return reply(200, detail(root, wid, vid=q.get('vid'), iid=q.get('iid'),
-                                         snapshot=q.get('snapshot')))
+                                         snapshot=q.get('snapshot'), now=clock()))
             except ResearchError as err:
                 return fail(err)
             except Exception:

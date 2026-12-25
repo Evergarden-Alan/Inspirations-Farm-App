@@ -118,7 +118,9 @@ def _item(item, *, allowed_vids=None):
         _fail()
     if item['level'] not in LEVELS or item['status'] not in ITEM_STATUSES:
         _fail()
-    if item['mode'] not in MODES or item['reason'] not in REASONS:
+    if item['mode'] not in MODES:
+        _fail()
+    if item['reason'] is not None and item['reason'] not in REASONS:
         _fail()
     if item['why'] is not None:
         validate_guide(item['why'], allowed_vids=allowed_vids)

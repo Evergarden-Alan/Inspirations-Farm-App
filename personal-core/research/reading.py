@@ -158,6 +158,8 @@ def apply_work(db, cmd, rev, now):
         if action == 'setFlags':
             _bump_library(db, wid, rev, saved=payload['saved'], later=payload['later'])
         else:
+            if kind == 'news' and payload['mode'] is not None:
+                raise ValueError('state_conflict')
             _bump_library(db, wid, rev, mode=payload['mode'])
         return
     if action == 'setLink':

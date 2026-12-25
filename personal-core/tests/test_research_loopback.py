@@ -79,8 +79,11 @@ class LoopbackTest(unittest.TestCase):
             with urlopen(req, timeout=5) as response:
                 return response.status, dict(response.headers), json.loads(response.read())
         except HTTPError as err:
-            raw = err.read()
-            return err.code, dict(err.headers), json.loads(raw) if raw else None
+            try:
+                raw = err.read()
+                return err.code, dict(err.headers), json.loads(raw) if raw else None
+            finally:
+                err.close()
 
     def test_real_http_read_command_conflict_receipt(self):
         server, thread = self.start()

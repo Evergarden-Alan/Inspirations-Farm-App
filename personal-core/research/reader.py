@@ -59,10 +59,10 @@ def _validate_filters(filters):
     return out
 
 
-def _snapshot(db, day, view, oid):
-    """Content-free fingerprint over issues, runs, prefs, versions, personal state and receipts."""
+def _snapshot(db, day):
+    """Content-free fingerprint over global data and Shanghai day (filters bound by cursor)."""
     source = {
-        'day': day, 'view': view, 'oid': oid,
+        'day': day,
         'issue': [list(r) for r in db.execute(
             'SELECT iid,day,seq,pref_rev,created FROM rs_issue ORDER BY iid')],
         'cards': [list(r) for r in db.execute(
@@ -139,7 +139,7 @@ def _last_usable(rows):
         except (TypeError, ValueError):
             continue
         if manifest.get('status') in ('ok', 'partial'):
-            return {'iid': iid, 'day': issue_day}
+            return {'iid': iid, 'day': issue_day, 'seq': seq}
     return None
 
 
@@ -148,7 +148,9 @@ def _display_issue(rows, day):
         if row[1] == day:
             return {'iid': row[0], 'day': row[1], 'seq': row[2]}
     usable = _last_usable(rows)
-    return usable
+    if usable is None:
+        return None
+    return {'iid': usable['iid'], 'day': usable['day'], 'seq': usable['seq']}
 
 
 def _work_state(db, wid, wid_notices, wid_retracted):
@@ -179,29 +181,85 @@ def _version_payload(row):
     return json.loads(row[6]) if row[6] else {}
 
 
-def _item_base(db, wid, vid, reason, why, wid_notices, wid_retracted):
+def _edition_display(db):
+    """Latest revision rights per (wid, edition); older revisions follow it."""
+    latest = {}
+    for wid, edition, revision, payload_json in db.execute(
+            'SELECT wid,edition,revision,payload_json FROM rs_version '
+            'ORDER BY wid,edition,revision,vid'):
+        try:
+            payload = json.loads(payload_json) if payload_json else {}
+        except (TypeError, ValueError):
+            payload = {}
+        allowed = (payload.get('rights') or {}).get('display') is True
+        latest[(wid, edition)] = allowed
+    return latest
+
+
+def _display_allowed(version, edition_display):
+    wid, edition = version[1], version[2]
+    return edition_display.get((wid, edition), True)
+
+
+def _card_for(db, *, wid=None, vid=None, iid=None):
+    if iid is not None:
+        row = db.execute(
+            'SELECT c.iid,c.mode,c.reason,c.guide_json,c.vid FROM rs_card c '
+            'JOIN rs_issue i ON i.iid=c.iid WHERE c.iid=? AND c.wid=?',
+            (iid, wid)).fetchone()
+        return row
+    if vid is not None:
+        row = db.execute(
+            'SELECT c.iid,c.mode,c.reason,c.guide_json,c.vid FROM rs_card c '
+            'JOIN rs_issue i ON i.iid=c.iid WHERE c.wid=? AND c.vid=? '
+            'ORDER BY i.day DESC, i.seq DESC, i.iid DESC LIMIT 1', (wid, vid)).fetchone()
+        return row
+    return db.execute(
+        'SELECT c.iid,c.mode,c.reason,c.guide_json,c.vid FROM rs_card c '
+        'JOIN rs_issue i ON i.iid=c.iid WHERE c.wid=? '
+        'ORDER BY i.day DESC, i.seq DESC, i.iid DESC LIMIT 1', (wid,)).fetchone()
+
+
+def _item_base(db, wid, vid, reason, why, wid_notices, wid_retracted, *,
+               frozen_mode=None, edition_display=None):
     version = db.execute(
         'SELECT vid,wid,edition,revision,level,status,payload_json,digest FROM rs_version WHERE vid=?',
         (vid,)).fetchone()
     if version is None:
         return None
     payload = _version_payload(version)
-    display = payload.get('rights', {}).get('display') is True
+    display = (payload.get('rights', {}).get('display') is True
+               and (edition_display is None or _display_allowed(version, edition_display)))
     withdrawn = wid in wid_retracted
     status = 'withdrawn' if withdrawn else version[5]
     library = _work_state(db, wid, wid_notices, wid_retracted)
     reading = _reading_for(db, vid)
+    is_news = payload.get('type') == 'news'
+    if is_news:
+        mode = 'news'
+    elif library['mode'] is not None:
+        mode = library['mode']
+    elif frozen_mode in ('deep', 'light'):
+        mode = frozen_mode
+    else:
+        mode = 'light'
     item = {
         'wid': wid, 'vid': vid, 'title': payload.get('title') if display and not withdrawn else '',
         'type': payload.get('type'), 'level': version[4], 'status': status,
-        'mode': library['mode'] if library['mode'] is not None else (
-            'news' if payload.get('type') == 'news' else 'light'),
-        'reason': reason, 'why': why if display and not withdrawn else None,
+        'mode': mode,
+        'reason': reason if display and not withdrawn else None,
+        'why': why if display and not withdrawn else None,
         'saved': library['saved'], 'later': library['later'],
         'stage': reading['stage'], 'finished': reading['finished'],
         'revision': library['revision'],
     }
     return item, version, payload, display, withdrawn
+
+
+def _version_display_ok(version, edition_display):
+    payload = _version_payload(version)
+    return (payload.get('rights', {}).get('display') is True
+            and _display_allowed(version, edition_display))
 
 
 def page(root, filters, now, cursor=None):
@@ -210,7 +268,7 @@ def page(root, filters, now, cursor=None):
     with closing(connect(root)) as db:
         db.execute('BEGIN')
         try:
-            snap = _snapshot(db, day, norm['view'], norm.get('oid'))
+            snap = _snapshot(db, day)
             try:
                 offset = offset_for(cursor, snap, norm)
             except ValueError as err:
@@ -222,46 +280,39 @@ def page(root, filters, now, cursor=None):
             notices = _notice_rows(db)
             retracted = {wid for wid, rows in notices.items()
                          if any(n['kind'] == 'retraction' for n in rows)}
+            edition_display = _edition_display(db)
             items = []
             if norm['view'] == 'brief':
                 if display is not None:
                     cards = db.execute(
                         'SELECT iid,wid,vid,pos,reason,mode,guide_json FROM rs_card WHERE iid=? '
                         'ORDER BY pos,wid', (display['iid'],)).fetchall()
-                    for _iid, wid, vid, _pos, reason, _mode, guide_json in cards:
+                    for _iid, wid, vid, _pos, reason, card_mode, guide_json in cards:
                         result = _item_base(db, wid, vid, reason, json.loads(guide_json),
-                                            notices, retracted)
+                                            notices, retracted, frozen_mode=card_mode,
+                                            edition_display=edition_display)
                         if result is None:
                             continue
-                        item = result[0]
-                        if result[4]:
-                            item['withdrawn'] = True
-                        items.append(item)
+                        items.append(result[0])
             elif norm['view'] == 'active':
+                # Only real started, unfinished reading bookmarks belong here.
                 rows = db.execute(
-                    'SELECT v.vid,v.wid,v.edition,v.revision,v.level,v.status,v.payload_json,v.digest '
-                    'FROM rs_version v ORDER BY v.wid, v.vid').fetchall()
+                    'SELECT v.vid,v.wid,v.edition,v.revision,v.level,v.status,v.payload_json,v.digest,'
+                    'r.updated FROM rs_read r JOIN rs_version v ON v.vid=r.vid '
+                    'WHERE r.stage BETWEEN 1 AND 6 AND r.finished=0 '
+                    'ORDER BY r.updated DESC, r.vid').fetchall()
                 for row in rows:
-                    if row[5] != 'active':
-                        continue
-                    payload = _version_payload(row)
-                    updated = payload.get('updated') or payload.get('published') or ''
-                    cards = db.execute(
-                        'SELECT c.iid,c.reason,c.guide_json FROM rs_card c WHERE c.vid=? '
-                        'ORDER BY c.iid DESC LIMIT 1', (row[0],)).fetchone()
-                    reason = cards[1] if cards else None
-                    why = json.loads(cards[2]) if cards else None
-                    result = _item_base(db, row[1], row[0], reason, why, notices, retracted)
+                    vid, wid = row[0], row[1]
+                    cards = _card_for(db, wid=wid, vid=vid)
+                    reason = cards[2] if cards else None
+                    why = json.loads(cards[3]) if cards else None
+                    frozen_mode = cards[1] if cards else None
+                    version_row = (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7])
+                    result = _item_base(db, wid, vid, reason, why, notices, retracted,
+                                        frozen_mode=frozen_mode, edition_display=edition_display)
                     if result is None:
                         continue
-                    item = result[0]
-                    item['_sort'] = (updated, row[0])
-                    if result[4]:
-                        item['withdrawn'] = True
-                    items.append(item)
-                items.sort(key=lambda i: (i.get('_sort', ('', '')), i['wid']), reverse=True)
-                for item in items:
-                    item.pop('_sort', None)
+                    items.append(result[0])
             else:
                 # Per-work views: one item per work, sorted by stable wid.
                 works = db.execute('SELECT wid,kind FROM rs_work ORDER BY wid').fetchall()
@@ -282,51 +333,54 @@ def page(root, filters, now, cursor=None):
                         if linked is None:
                             continue
                         vid = linked[0]
-                        cards = db.execute(
-                            'SELECT c.iid,c.reason,c.guide_json FROM rs_card c WHERE c.vid=? '
-                            'ORDER BY c.iid DESC LIMIT 1', (vid,)).fetchone()
-                        reason = cards[1] if cards else None
-                        why = json.loads(cards[2]) if cards else None
-                        result = _item_base(db, wid, vid, reason, why, notices, retracted)
+                        cards = _card_for(db, wid=wid, vid=vid)
+                        reason = cards[2] if cards else None
+                        why = json.loads(cards[3]) if cards else None
+                        frozen_mode = cards[1] if cards else None
+                        result = _item_base(db, wid, vid, reason, why, notices, retracted,
+                                            frozen_mode=frozen_mode, edition_display=edition_display)
                         if result is None:
                             continue
-                        item = result[0]
-                        if result[4]:
-                            item['withdrawn'] = True
-                        items.append(item)
+                        items.append(result[0])
                         continue
                     current = _current_version(db, wid)
                     if current is None:
                         continue
-                    cards = db.execute(
-                        'SELECT c.iid,c.reason,c.guide_json FROM rs_card c WHERE c.wid=? '
-                        'ORDER BY c.iid DESC LIMIT 1', (wid,)).fetchone()
-                    reason = cards[1] if cards else None
-                    why = json.loads(cards[2]) if cards else None
-                    result = _item_base(db, wid, current[0], reason, why, notices, retracted)
+                    cards = _card_for(db, wid=wid, vid=current[0])
+                    reason = cards[2] if cards else None
+                    why = json.loads(cards[3]) if cards else None
+                    frozen_mode = cards[1] if cards else None
+                    result = _item_base(db, wid, current[0], reason, why, notices, retracted,
+                                        frozen_mode=frozen_mode, edition_display=edition_display)
                     if result is None:
                         continue
-                    item = result[0]
-                    if result[4]:
-                        item['withdrawn'] = True
-                    items.append(item)
+                    items.append(result[0])
             total = len(items)
             selected = items[offset:offset + norm['limit']]
             next_cursor = token(snap, norm, offset + norm['limit']) if offset + norm['limit'] < total else None
         finally:
             db.execute('ROLLBACK')
     return {
-        'snapshot': snap, 'latest': latest, 'lastUsable': last_usable,
+        'snapshot': snap, 'latest': latest, 'lastUsable': {'iid': last_usable['iid'], 'day': last_usable['day']} if last_usable else None,
         'issue': display, 'items': selected, 'next': next_cursor,
     }
 
 
-def detail(root, wid, vid=None, iid=None, snapshot=None):
+def detail(root, wid, vid=None, iid=None, snapshot=None, now=None):
     if not isinstance(wid, str) or not wid:
         raise ResearchError('invalid_input')
+    if snapshot is not None:
+        if not isinstance(snapshot, str) or len(snapshot) != 64 or any(c not in '0123456789abcdef' for c in snapshot):
+            raise ResearchError('invalid_input')
+        if now is None:
+            raise ResearchError('invalid_input')
+    day = _day(now) if now is not None else None
     with closing(connect(root)) as db:
         db.execute('BEGIN')
         try:
+            if snapshot is not None:
+                if _snapshot(db, day) != snapshot:
+                    raise ResearchError('snapshot_changed')
             work = db.execute('SELECT wid,kind FROM rs_work WHERE wid=?', (wid,)).fetchone()
             if work is None:
                 raise ResearchError('not_found')
@@ -335,6 +389,15 @@ def detail(root, wid, vid=None, iid=None, snapshot=None):
                 'WHERE wid=? ORDER BY edition, revision, vid', (wid,)).fetchall()
             if not versions:
                 raise ResearchError('not_found')
+            card_row = None
+            if iid is not None:
+                if not db.execute('SELECT 1 FROM rs_issue WHERE iid=?', (iid,)).fetchone():
+                    raise ResearchError('not_found')
+                card_row = _card_for(db, wid=wid, iid=iid)
+                if card_row is None:
+                    raise ResearchError('not_found')
+                if vid is None:
+                    vid = card_row[4]
             if vid is not None:
                 chosen = next((row for row in versions if row[0] == vid), None)
                 if chosen is None:
@@ -344,24 +407,18 @@ def detail(root, wid, vid=None, iid=None, snapshot=None):
                 chosen = next((r for r in versions if r[0] == row[0]), None) if row else None
                 if chosen is None:
                     raise ResearchError('not_found')
+            if card_row is None:
+                card_row = _card_for(db, wid=wid, vid=chosen[0])
             notices = _notice_rows(db)
             retracted = any(n['kind'] == 'retraction' for n in notices.get(wid, []))
             payload = _version_payload(chosen)
-            display = payload.get('rights', {}).get('display') is True
+            edition_display = _edition_display(db)
+            display = (payload.get('rights', {}).get('display') is True
+                       and _display_allowed(chosen, edition_display))
             if retracted:
                 status = 'withdrawn'
             else:
                 status = chosen[5]
-            card_row = None
-            if iid is not None:
-                card_row = db.execute(
-                    'SELECT iid,mode,reason,guide_json FROM rs_card WHERE iid=? AND wid=?',
-                    (iid, wid)).fetchone()
-            else:
-                card_row = db.execute(
-                    'SELECT c.iid,c.mode,c.reason,c.guide_json FROM rs_card c '
-                    'JOIN rs_issue i ON i.iid=c.iid WHERE c.wid=? '
-                    'ORDER BY i.day DESC, i.seq DESC LIMIT 1', (wid,)).fetchone()
             card = None
             if card_row is not None and display and not retracted:
                 card = {'iid': card_row[0], 'mode': card_row[1], 'reason': card_row[2],

@@ -110,16 +110,18 @@ async function requestWithBudget(opts: FetchOptions, url: string, init: RequestI
   }
 }
 
-async function readValidated<T>(response: Response, opts: FetchOptions, validate: (x: unknown) => T, budget: number): Promise<T> {
+async function readValidated<T>(response: Response, opts: FetchOptions, validate: (x: unknown) => T, budget: number, verify?: (x: T) => void): Promise<T> {
   if (response.status !== 200) {
     void response.body?.cancel().catch(() => {});
     throw statusError(response);
   }
   const raw = await readBounded(response, opts.signal, budget);
   try {
-    return validate(raw);
+    const result = validate(raw);
+    if (verify) verify(result);
+    return result;
   } catch {
-    throw new ResearchRequestError(500, "RESEARCH_UNAVAILABLE");
+    throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
   }
 }
 
@@ -132,7 +134,16 @@ export async function readResearchPage(url: string, opts: FetchOptions): Promise
 export async function readResearchDetail(url: string, opts: FetchOptions): Promise<ResearchDetail> {
   const budget = Math.min(1500, opts.budgetMs ?? 1500);
   const res = await requestWithBudget(opts, url, {}, budget);
-  return readValidated(res, opts, validateResearchDetail, budget);
+  const parsed = new URL(url, "http://localhost");
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  const wid = parts[parts.length - 1] ?? "";
+  const requestedVid = parsed.searchParams.get("vid");
+  const requestedIid = parsed.searchParams.get("iid");
+  return readValidated(res, opts, validateResearchDetail, budget, (detail) => {
+    if (detail.work.wid !== wid) throw new Error("detail_wid_mismatch");
+    if (requestedVid !== null && detail.current.vid !== requestedVid) throw new Error("detail_vid_mismatch");
+    if (requestedIid !== null && detail.card !== null && detail.card.iid !== requestedIid) throw new Error("detail_iid_mismatch");
+  });
 }
 
 export async function readResearchPreferences(url: string, opts: FetchOptions): Promise<ResearchPreferences> {
@@ -150,7 +161,12 @@ export async function readResearchObjects(url: string, opts: FetchOptions): Prom
 export async function readResearchReceipt(url: string, opts: FetchOptions): Promise<ResearchReceipt> {
   const budget = Math.min(1500, opts.budgetMs ?? 1500);
   const res = await requestWithBudget(opts, url, {}, budget);
-  return readValidated(res, opts, validateResearchReceipt, budget);
+  const parsed = new URL(url, "http://localhost");
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  const operationId = parts[parts.length - 1] ?? "";
+  return readValidated(res, opts, validateResearchReceipt, budget, (receipt) => {
+    if (receipt.operationId !== operationId) throw new Error("receipt_operation_mismatch");
+  });
 }
 
 export async function postResearchCommand(
@@ -169,7 +185,18 @@ export async function postResearchCommand(
   );
   if (res.status === 200) {
     const raw = await readBounded(res, opts.signal, Math.max(1, budget - Math.max(0, performance.now() - (deadline - budget))));
-    return { status: 200, receipt: validateResearchReceipt(raw) };
+    if (performance.now() > deadline) throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    let receipt: ResearchReceipt;
+    try {
+      receipt = validateResearchReceipt(raw);
+    } catch {
+      throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    }
+    if (receipt.operationId !== body.operationId) throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    if (receipt.target !== body.target) throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    if (receipt.action !== body.action) throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    if (receipt.revision !== body.expectedRevision + 1) throw new ResearchRequestError(503, "RESEARCH_UNAVAILABLE");
+    return { status: 200, receipt };
   }
   let raw: unknown = {};
   try {

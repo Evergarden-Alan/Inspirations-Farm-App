@@ -263,8 +263,10 @@ function pageItem(x: unknown): void {
   if (typeof item.level !== "string" || !LEVELS.includes(item.level)) fail();
   if (typeof item.status !== "string" || !ITEM_STATUSES.includes(item.status)) fail();
   if (typeof item.mode !== "string" || !MODES.includes(item.mode)) fail();
-  if (typeof item.reason !== "string" || !REASONS.includes(item.reason)) fail();
-  if (item.why !== null) guide(item.why);
+  if (item.reason !== null) {
+    if (typeof item.reason !== "string" || !REASONS.includes(item.reason)) fail();
+  }
+  if (item.why !== null) guide(item.why, new Set([item.vid as string]));
   bool(item.saved);
   bool(item.later);
   int(item.stage, 0, 6);

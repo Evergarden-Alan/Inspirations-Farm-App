@@ -11,8 +11,8 @@ const CORE = join(process.cwd(), "..", "personal-core");
 const READ = "loopback-read-token";
 const WRITE = "loopback-write-token";
 
-function startFixture(root, { existing = false } = {}) {
-  const args = ["-B", join(CORE, "tests", "research_loopback_fixture.py"), root, READ, WRITE];
+function startFixture(root, { existing = false, scenario = "normal" } = {}) {
+  const args = ["-B", join(CORE, "tests", "research_loopback_fixture.py"), root, READ, WRITE, `--scenario=${scenario}`];
   if (existing) args.push("--existing");
   const child = spawn("python3", args, { stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
@@ -237,6 +237,58 @@ test("research loopback: full cross-layer scenario with lost response and recove
     await stopCore(core.child);
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+async function withFixture(scenario, fn) {
+  const base = mkdtempSync(join(tmpdir(), "farm-research-edge-"));
+  const root = join(base, "v5");
+  spawnSync("mkdir", ["-m", "700", root]);
+  const core = startFixture(root, { scenario });
+  try {
+    const port = await core.port;
+    await fn(port);
+  } finally {
+    await stopCore(core.child);
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+test("research loopback: edge pages pass real Core to Web contract", { skip: SKIP }, async () => {
+  // Failed day fallback: issue carries original day and seq.
+  await withFixture("fallback", async (port) => {
+    const readDeps = { guard: () => null, enabled: true, adapter: realAdapter(port, READ) };
+    const res = await handleResearch(makeRequest("http://x/api/research?view=brief"), { kind: "page" }, readDeps);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.latest.status, "failed");
+    assert.equal(data.issue.day, "2026-12-25");
+    assert.equal(data.issue.seq, 1);
+    assert.ok(data.items.length >= 1);
+  });
+  // Saved without recommendation: reason and why are null.
+  await withFixture("saved", async (port) => {
+    const readDeps = { guard: () => null, enabled: true, adapter: realAdapter(port, READ) };
+    const res = await handleResearch(makeRequest("http://x/api/research?view=saved"), { kind: "page" }, readDeps);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.ok(data.items.length >= 1);
+    const item = data.items.find((i) => i.title === "No Abstract Entry");
+    assert.ok(item);
+    assert.equal(item.reason, null);
+    assert.equal(item.why, null);
+  });
+  // Retracted card: status withdrawn, hidden content, no extra fields.
+  await withFixture("retracted", async (port) => {
+    const readDeps = { guard: () => null, enabled: true, adapter: realAdapter(port, READ) };
+    const res = await handleResearch(makeRequest("http://x/api/research?view=brief"), { kind: "page" }, readDeps);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    const item = data.items.find((i) => i.status === "withdrawn");
+    assert.ok(item);
+    assert.equal(item.title, "");
+    assert.equal(item.why, null);
+    assert.equal(Object.hasOwn(item, "withdrawn"), false);
+  });
 });
 
 test("research env adapter and feature flags are independently gated", () => {
