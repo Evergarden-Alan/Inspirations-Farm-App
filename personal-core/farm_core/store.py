@@ -5,7 +5,7 @@ import sqlite3
 
 DB = 'core.sqlite3'
 APP = 0x4641524D
-VERSION = 4
+VERSION = 5
 V1 = ("CREATE TABLE core_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
       "INSERT INTO core_meta VALUES ('format','farm-core')")
 V2 = (
@@ -22,8 +22,10 @@ SCHEMAS = {
 }
 from .feed_schema import V3 as _V3
 from .feed_v4 import V4 as _V4
+from .research_schema import V5 as _V5
 SCHEMAS[3] = V1 + V2 + _V3
 SCHEMAS[4] = V1 + V2 + _V3 + _V4
+SCHEMAS[5] = V1 + V2 + _V3 + _V4 + _V5
 
 class StoreError(Exception):
     pass
@@ -145,6 +147,8 @@ def initialize(root: Path):
             apply_v3(db)
             from .feed_v4 import apply_v4
             apply_v4(db)
+            from .research_schema import apply_v5
+            apply_v5(db)
             _verify(db)
             db.execute('COMMIT')
         except BaseException:

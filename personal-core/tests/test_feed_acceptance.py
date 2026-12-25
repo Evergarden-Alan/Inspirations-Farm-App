@@ -303,59 +303,65 @@ class AcceptanceTests(StoreCase):
         upgrade_feed_commands(v3, backup_dir, v4)
         self.assertEqual(path.read_bytes(), source_bytes)
         # Personal commands after upgrade (all three action families plus intent).
-        root = v4
-        with patch.object(self, 'root', root):
+        saved = base / 'saved'
+        restored = base / 'restored'
+        with self.historical_scope(v4, 4):
             self.op(1, 1, 'save', True, source=2)
             a = self.op(1, 2, 'position', '新职位', source=2)
             b = self.op(1, 3, 'intent', 'intend_apply', source=2)
-        self.assertNotEqual(a['positionId'], 'manual-pos-1')
-        before = self.state(v4, 4)
-        # Explicitly verify the upgraded synthetic v4 database, not the default test root.
-        counts = {table: len(rows) for table, rows in before['tables'].items()}
-        self.assertEqual(counts['schedule_rule'], 1)
-        self.assertEqual(counts['schedule_exception'], 1)
-        self.assertEqual(counts['schedule_receipt'], 2)
-        self.assertEqual(counts['feed_run'], 2)
-        self.assertEqual(counts['feed_item'], 1)
-        self.assertEqual(counts['feed_revision'], 2)
-        self.assertEqual(counts['feed_user'], 1)
-        self.assertEqual(counts['feed_intent'], 1)
-        self.assertEqual(counts['feed_receipt'], 3)
-        self.assertEqual(counts['position'], 3)
-        self.assertEqual(counts['application_ref'], 1)
-        self.assertEqual(before['inventory']['feed_receipt'][0], 3)
-        self.assertEqual({r[1] for r in before['tables']['feed_receipt']},
-                         {'accept-test-0001', 'accept-test-0002', 'accept-test-0003'})
-        self.assertEqual(sorted(r[0] for r in before['tables']['position']),
-                         sorted(['manual-pos-1', 'manual-pos-2', a['positionId']]))
-        self.assertEqual(before['tables']['feed_intent'], [(1, 'intend_apply')])
-        saved = base / 'saved'
-        restored = base / 'restored'
-        backup(v4, saved)
-        self.assertEqual(self.state(saved, 4), before)
-        restore(saved, restored)
+            self.assertNotEqual(a['positionId'], 'manual-pos-1')
+            before = self.state(v4, 4)
+            # Explicitly verify the upgraded synthetic v4 database, not the default test root.
+            counts = {table: len(rows) for table, rows in before['tables'].items()}
+            self.assertEqual(counts['schedule_rule'], 1)
+            self.assertEqual(counts['schedule_exception'], 1)
+            self.assertEqual(counts['schedule_receipt'], 2)
+            self.assertEqual(counts['feed_run'], 2)
+            self.assertEqual(counts['feed_item'], 1)
+            self.assertEqual(counts['feed_revision'], 2)
+            self.assertEqual(counts['feed_user'], 1)
+            self.assertEqual(counts['feed_intent'], 1)
+            self.assertEqual(counts['feed_receipt'], 3)
+            self.assertEqual(counts['position'], 3)
+            self.assertEqual(counts['application_ref'], 1)
+            self.assertEqual(before['inventory']['feed_receipt'][0], 3)
+            self.assertEqual({r[1] for r in before['tables']['feed_receipt']},
+                             {'accept-test-0001', 'accept-test-0002', 'accept-test-0003'})
+            self.assertEqual(sorted(r[0] for r in before['tables']['position']),
+                             sorted(['manual-pos-1', 'manual-pos-2', a['positionId']]))
+            self.assertEqual(before['tables']['feed_intent'], [(1, 'intend_apply')])
+            backup(v4, saved, version=4)
+            self.assertEqual(self.state(saved, 4), before)
+            restore(saved, restored, version=4)
+            self.assertEqual(self.state(restored, 4), before)
+            with closing(connect(restored, version=4)) as db:
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (4,))
+                self.assertEqual(db.execute("SELECT count(*) FROM feed_receipt").fetchone(), (3,))
+                self.assertEqual(db.execute("SELECT count(*) FROM feed_user WHERE item_id=1").fetchone(), (1,))
+            self.assertEqual(read_day(restored, '2026-12-24')['slots'], [])
+            self.assertEqual(len(read_day(restored, '2026-12-31')['slots']), 1)
+            # Replay all three receipt families with original inputs; no new rows, same ids.
+            self.assertEqual(self.op(1, 1, 'save', True, source=2, operation_id='accept-test-0001')['operationId'], 'accept-test-0001')
+            self.assertEqual(self.op(1, 2, 'position', '新职位', source=2, operation_id='accept-test-0002'), a)
+            self.assertEqual(self.op(1, 3, 'intent', 'intend_apply', source=2, operation_id='accept-test-0003'), b)
+            self.assertEqual(self.state(restored, 4), before)
+            self.assertEqual(page(restored, {'view': 'all'}, NOW)['matched'], 1)
+            self.assertEqual(page(v4, {'view': 'all'}, NOW)['items'][0]['intent'], 'intend_apply')
+            app = make_feed_app(restored, lambda env: ({'feed.read'} if env.get('HTTP_AUTHORIZATION') == 'Bearer r' else None), lambda: NOW)
+            status = []
+            body = b''.join(app(dict(REQUEST_METHOD='GET', PATH_INFO='/v1/feed/operations/accept-test-0001',
+                                     QUERY_STRING='', HTTP_AUTHORIZATION='Bearer r'), lambda s, h: status.append(int(s.split()[0]))))
+            self.assertEqual(status[0], 200)
+            self.assertEqual(json.loads(body)['itemId'], '1')
+        # After the upgrade, the default v5 runtime still reads/writes schedule and jobs,
+        # and replays schedule receipts idempotently on the restored v4 copy rather than
+        # silently auto-upgrading it.
+        self.assertEqual(restored.exists(), True)
+        with self.historical_scope(restored, 4):
+            replay = schedule_apply(restored, schedule, NOW)
+            self.assertEqual(replay['state'], 'duplicate')
+            self.assertEqual(replay['revision'], 's1')
         self.assertEqual(self.state(restored, 4), before)
-        with closing(connect(restored, version=4)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (4,))
-            self.assertEqual(db.execute("SELECT count(*) FROM feed_receipt").fetchone(), (3,))
-            self.assertEqual(db.execute("SELECT count(*) FROM feed_user WHERE item_id=1").fetchone(), (1,))
-        self.assertEqual(read_day(restored, '2026-12-24')['slots'], [])
-        self.assertEqual(len(read_day(restored, '2026-12-31')['slots']), 1)
-        # Replay all three receipt families after restore without writing.
-        with patch.object(self, 'root', restored):
-            again = self.op(1, 1, 'save', True, source=2, operation_id='accept-test-0001')
-        self.assertEqual(again['operationId'], 'accept-test-0001')
-        self.assertEqual(read_day(restored, '2026-12-24')['slots'], [])
-        self.assertEqual(page(restored, {'view': 'all'}, NOW)['matched'], 1)
-        # Source is still readable after upgrade by the default runtime.
-        self.assertEqual(page(v4, {'view': 'all'}, NOW)['items'][0]['intent'], 'intend_apply')
-        # Read-only receipt check still works after restoring (stop-write path).
-        app = make_feed_app(restored, lambda env: ({'feed.read'} if env.get('HTTP_AUTHORIZATION') == 'Bearer r' else None), lambda: NOW)
-        status = []
-        body = b''.join(app(dict(REQUEST_METHOD='GET', PATH_INFO='/v1/feed/operations/accept-test-0001',
-                                 QUERY_STRING='', HTTP_AUTHORIZATION='Bearer r'), lambda s, h: status.append(int(s.split()[0]))))
-        self.assertEqual(status[0], 200)
-        self.assertEqual(json.loads(body)['itemId'], '1')
 
 
 class CapacityTests(unittest.TestCase):

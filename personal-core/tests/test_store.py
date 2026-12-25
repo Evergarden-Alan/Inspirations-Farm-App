@@ -91,7 +91,7 @@ class StructureTests(unittest.TestCase):
         initialize(root)
         from farm_core.snapshot import _check
         with closing(connect(root)) as db:
-            first = _check(db, 4)
+            first = _check(db, VERSION)
         with closing(connect(root)) as db:
             db.execute('PRAGMA foreign_keys=ON')
         root2 = Path(tempfile.mkdtemp()).resolve()
@@ -101,5 +101,5 @@ class StructureTests(unittest.TestCase):
             db.execute("UPDATE schedule_state SET rev=1")
             db.commit()
         with closing(connect(root2)) as db:
-            second = _check(db, 4)
+            second = _check(db, VERSION)
         self.assertNotEqual(first, second)

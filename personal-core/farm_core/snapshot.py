@@ -12,7 +12,7 @@ def _check(db, version=VERSION):
         raise StoreError('foreign_key_check_failed')
     if version >= 2:
         from .feed_schema import inventory
-        return inventory(db, 3 if version >= 3 else 2) if version != 4 else inventory(db, 4)
+        return inventory(db, version)
     return db.execute('SELECT key,value FROM core_meta ORDER BY key').fetchall()
 
 def _copy(source, target, version=VERSION):

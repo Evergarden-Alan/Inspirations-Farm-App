@@ -68,12 +68,14 @@ ORDER = {'core_meta': 'key', 'schedule_state': 'singleton',
 def inventory(db, version):
     from hashlib import sha256
     import json
-    if version not in (2, 3, 4):
+    if version not in (2, 3, 4, 5):
         raise ValueError('unsupported_inventory')
     order_map = dict(ORDER)
-    if version == 4:
+    if version >= 4:
         order_map['feed_receipt'] = 'seq'
         order_map['feed_intent'] = 'item_id'
+    if version == 5:
+        order_map.update(research_order())
     result = {}
     for table, order in order_map.items():
         if version == 2 and table != 'core_meta' and not table.startswith('schedule_'):
@@ -86,3 +88,8 @@ def inventory(db, version):
             count += 1
         result[table] = count, h.digest()
     return result
+
+
+def research_order():
+    from .research_schema import RS_ORDER
+    return RS_ORDER

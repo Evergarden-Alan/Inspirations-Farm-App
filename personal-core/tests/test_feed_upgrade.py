@@ -38,7 +38,7 @@ class FeedUpgrade(unittest.TestCase):
         b3 = self.base / 'b3'; b3.mkdir(mode=0o700)
         v4 = self.base / 'v4'
         upgrade_feed_commands(v3, b3, v4)
-        with closing(connect(v4)) as db:
+        with closing(connect(v4, version=4)) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (4,))
             self.assertEqual(inventory(db, 3), before3)
             self.assertEqual(db.execute('SELECT count(*) FROM feed_receipt').fetchone(), (0,))

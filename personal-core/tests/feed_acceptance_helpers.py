@@ -1,4 +1,4 @@
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +29,32 @@ class StoreCase(unittest.TestCase):
         initialize(self.root)
         self._op_count = 0
 
+    @contextmanager
+    def historical_scope(self, root, version):
+        """Pin historical schema defaults for legacy migrated roots only."""
+        from types import MethodType
+        from unittest.mock import patch
+        import farm_core.store as store
+        import farm_core.unit_of_work as uow
+        import farm_core.schedule_reader as schedule_reader
+        import feed.reader as feed_reader
+        original = store.connect
+
+        def pinned(target, **kw):
+            kw['version'] = version
+            return original(target, **kw)
+
+        with patch.object(store, 'VERSION', version), \
+                patch.object(uow, 'connect', pinned), \
+                patch.object(schedule_reader, 'connect', pinned), \
+                patch.object(feed_reader, 'connect', pinned), \
+                patch.object(self, 'root', root):
+            self._pinned_version = version
+            try:
+                yield
+            finally:
+                self._pinned_version = None
+
     def op(self, item, base, action, value, source=1, operation_id=None, n=None):
         if n is None:
             self._op_count += 1
@@ -40,8 +66,11 @@ class StoreCase(unittest.TestCase):
             action=action,
             value=value,
         )
-        with write(self.root) as db:
+        with self._write() as db:
             return apply_command(db, *canonical(item, req))
+
+    def _write(self):
+        return write(self.root)
 
     def rows(self, sql, args=()):
         with closing(connect(self.root)) as db:

@@ -117,3 +117,19 @@ def _upgrade_commands_copy(db):
 
 def upgrade_feed_commands(source, backup_dir, target):
     return upgrade_copy(source, backup_dir, target, old=3, new=4, migrate=_upgrade_commands_copy)
+
+
+def _upgrade_research_copy(db):
+    from .research_schema import RS_TABLES, apply_v5
+    from .feed_schema import inventory
+    before = inventory(db, 4)
+    apply_v5(db)
+    after = inventory(db, 5)
+    if inventory(db, 4) != before:
+        raise ValueError('migration_mismatch')
+    if any(after[t][0] for t in RS_TABLES):
+        raise ValueError('migration_mismatch')
+
+
+def upgrade_research(source, backup_dir, target):
+    return upgrade_copy(source, backup_dir, target, old=4, new=5, migrate=_upgrade_research_copy)
