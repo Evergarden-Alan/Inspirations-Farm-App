@@ -5,14 +5,14 @@ from tempfile import TemporaryDirectory
 from .store import DB, StoreError, VERSION, _check_root, _db_path, _open, _verify, connect, verify_version
 
 def _check(db, version=VERSION):
-    if version == VERSION:
-        _verify(db)
-    else:
-        verify_version(db, version)
+    verify_version(db, version)
     if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
         raise StoreError('integrity_check_failed')
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise StoreError('foreign_key_check_failed')
+    if version >= 2:
+        from .feed_schema import inventory
+        return inventory(db, 3 if version >= 3 else 2) if version != 4 else inventory(db, 4)
     return db.execute('SELECT key,value FROM core_meta ORDER BY key').fetchall()
 
 def _copy(source, target, version=VERSION):

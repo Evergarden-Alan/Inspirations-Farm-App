@@ -5,7 +5,7 @@ import sqlite3
 
 DB = 'core.sqlite3'
 APP = 0x4641524D
-VERSION = 3
+VERSION = 4
 V1 = ("CREATE TABLE core_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
       "INSERT INTO core_meta VALUES ('format','farm-core')")
 V2 = (
@@ -21,7 +21,9 @@ SCHEMAS = {
     2: V1 + V2,
 }
 from .feed_schema import V3 as _V3
+from .feed_v4 import V4 as _V4
 SCHEMAS[3] = V1 + V2 + _V3
+SCHEMAS[4] = V1 + V2 + _V3 + _V4
 
 class StoreError(Exception):
     pass
@@ -59,6 +61,32 @@ def _open(path, mode, timeout):
         db.close()
         raise
 
+_EXPECTED = {}
+
+
+def _normalize_sql(sql):
+    return ' '.join((sql or '').split())
+
+
+def _expected_structure(version):
+    if version in _EXPECTED:
+        return _EXPECTED[version]
+    db = sqlite3.connect(':memory:')
+    try:
+        for statement in SCHEMAS[version]:
+            db.execute(statement)
+        tables = {}
+        indexes = {}
+        for name, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+            tables[name] = _normalize_sql(sql)
+        for name, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"):
+            indexes[name] = _normalize_sql(sql)
+    finally:
+        db.close()
+    _EXPECTED[version] = (tables, indexes)
+    return _EXPECTED[version]
+
+
 def verify_version(db, version):
     if db.execute('PRAGMA application_id').fetchone() != (APP,):
         raise StoreError('wrong_application')
@@ -71,20 +99,19 @@ def verify_version(db, version):
         raise StoreError('wrong_schema')
     if db.execute("SELECT value FROM core_meta WHERE key='format'").fetchall() != [('farm-core',)]:
         raise StoreError('missing_format')
-    if version >= 2:
-        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        required = {'core_meta', 'schedule_state', 'schedule_rule', 'schedule_exception', 'schedule_receipt'}
-        if version >= 3:
-            required |= {
-                'feed_run', 'feed_item', 'feed_revision', 'feed_observation',
-                'feed_issue', 'feed_user', 'position', 'application_ref',
-            }
-        if not required.issubset(tables):
-            raise StoreError('wrong_schema')
-        if version >= 3:
-            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-            if 'report_history' not in indexes:
-                raise StoreError('wrong_schema')
+    expected_tables, expected_indexes = _expected_structure(version)
+    actual_tables = {
+        name: _normalize_sql(sql)
+        for name, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+    }
+    if actual_tables != expected_tables:
+        raise StoreError('wrong_schema')
+    actual_indexes = {
+        name: _normalize_sql(sql)
+        for name, sql in db.execute("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")
+    }
+    if actual_indexes != expected_indexes:
+        raise StoreError('wrong_schema')
 
 def _verify(db):
     verify_version(db, VERSION)
@@ -116,6 +143,8 @@ def initialize(root: Path):
             db.execute('PRAGMA user_version=2')
             from .feed_schema import apply_v3
             apply_v3(db)
+            from .feed_v4 import apply_v4
+            apply_v4(db)
             _verify(db)
             db.execute('COMMIT')
         except BaseException:

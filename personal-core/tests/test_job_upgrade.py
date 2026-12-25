@@ -40,7 +40,7 @@ class UpgradeTest(unittest.TestCase):
             with closing(sqlite3.connect((backup/DB).as_uri()+'?mode=ro', uri=True)) as db:
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
                 self.assertEqual(inventory(db, 2), sentinels)
-            with closing(connect(target)) as db:
+            with closing(connect(target, version=3)) as db:
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (3,))
                 self.assertEqual(inventory(db, 2), sentinels)
                 self.assertEqual(inventory(db, 3)['feed_run'][0], 0)

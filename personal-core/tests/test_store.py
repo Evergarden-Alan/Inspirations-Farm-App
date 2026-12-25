@@ -57,3 +57,49 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             initialize(self.root)
         self.assertFalse((self.root / DB).exists())
+
+
+class StructureTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def test_same_name_wrong_index_and_constraint_rejected(self):
+        initialize(self.root)
+        path = self.root / DB
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('DROP INDEX report_history')
+            db.execute('CREATE INDEX report_history ON feed_observation(run_id)')
+        with self.assertRaises(StoreError):
+            connect(self.root)
+        # rebuild fresh, then replace a table with same name but weaker constraint
+        root2 = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__('shutil').rmtree(root2, ignore_errors=True))
+        initialize(root2)
+        with closing(sqlite3.connect(root2 / DB)) as db:
+            db.execute('PRAGMA foreign_keys=OFF')
+            db.execute('ALTER TABLE feed_issue RENAME TO old_feed_issue')
+            db.execute('CREATE TABLE feed_issue (run_id TEXT, part TEXT, line INTEGER, code TEXT)')
+            db.execute('DROP TABLE old_feed_issue')
+        with self.assertRaises(StoreError):
+            connect(root2)
+
+    def test_v3_backup_check_compares_content(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__('shutil').rmtree(root, ignore_errors=True))
+        initialize(root)
+        from farm_core.snapshot import _check
+        with closing(connect(root)) as db:
+            first = _check(db, 4)
+        with closing(connect(root)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+        root2 = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(lambda: __import__('shutil').rmtree(root2, ignore_errors=True))
+        initialize(root2)
+        with closing(connect(root2, writable=True)) as db:
+            db.execute("UPDATE schedule_state SET rev=1")
+            db.commit()
+        with closing(connect(root2)) as db:
+            second = _check(db, 4)
+        self.assertNotEqual(first, second)

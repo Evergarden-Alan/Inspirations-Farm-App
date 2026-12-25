@@ -19,8 +19,6 @@ def upgrade(source, backup_dir: Path, target: Path):
         verify_version(db, 1)
     if not Path(target).is_absolute():
         raise StoreError('invalid_target')
-    with closing(sqlite3.connect(Path(source) / DB)) as db:
-        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     snapshot_dir = Path(backup_dir) / 'v1'
     if snapshot_dir.exists():
         raise FileExistsError('backup_exists')
@@ -70,9 +68,8 @@ def upgrade_copy(source, backup_dir, target, *, old, new, migrate):
     if backup_dir.exists():
         if any(backup_dir.iterdir()):
             raise FileExistsError('backup_exists')
-        snapshot_dir = backup_dir
-    else:
-        snapshot_dir = backup_dir
+        backup_dir.rmdir()
+    snapshot_dir = backup_dir
     _copy(source, snapshot_dir, old)
     if target.exists() or target.is_symlink():
         raise FileExistsError('target_exists')
@@ -106,3 +103,17 @@ def _check_root_path(path):
 
 def upgrade_jobs(source, backup_dir, target):
     return upgrade_copy(source, backup_dir, target, old=2, new=3, migrate=_upgrade_feed_copy)
+
+
+def _upgrade_commands_copy(db):
+    from .feed_v4 import apply_v4
+    from .feed_schema import inventory
+    prior = inventory(db, 3)
+    apply_v4(db)
+    after = inventory(db, 4)
+    if inventory(db, 3) != prior or any(after[t][0] for t in ('feed_receipt', 'feed_intent')):
+        raise ValueError('migration_mismatch')
+
+
+def upgrade_feed_commands(source, backup_dir, target):
+    return upgrade_copy(source, backup_dir, target, old=3, new=4, migrate=_upgrade_commands_copy)
