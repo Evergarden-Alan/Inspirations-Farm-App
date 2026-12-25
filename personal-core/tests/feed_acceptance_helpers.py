@@ -47,11 +47,21 @@ class StoreCase(unittest.TestCase):
         with closing(connect(self.root)) as db:
             return db.execute(sql, args).fetchall()
 
-    def state(self):
-        return {
-            table: self.rows('SELECT * FROM ' + table + ' ORDER BY 1,2')
-            for table in ('feed_run', 'feed_item', 'feed_revision', 'feed_observation',
-                          'feed_issue', 'feed_user', 'feed_intent', 'feed_receipt',
-                          'position', 'application_ref', 'schedule_state', 'schedule_rule',
-                          'schedule_exception', 'schedule_receipt')
-        }
+    TABLES = ('feed_run', 'feed_item', 'feed_revision', 'feed_observation',
+              'feed_issue', 'feed_user', 'feed_intent', 'feed_receipt',
+              'position', 'application_ref', 'schedule_state', 'schedule_rule',
+              'schedule_exception', 'schedule_receipt')
+
+    def state(self, root=None, version=None):
+        from farm_core.feed_schema import inventory
+        root = root or self.root
+        with closing(connect(root, version=version)) as db:
+            if version is not None:
+                inv = inventory(db, version)
+            else:
+                inv = None
+            tables = {
+                table: db.execute('SELECT * FROM ' + table + ' ORDER BY 1,2').fetchall()
+                for table in self.TABLES
+            }
+        return {'tables': tables, 'inventory': inv}

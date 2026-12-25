@@ -309,13 +309,33 @@ class AcceptanceTests(StoreCase):
             a = self.op(1, 2, 'position', '新职位', source=2)
             b = self.op(1, 3, 'intent', 'intend_apply', source=2)
         self.assertNotEqual(a['positionId'], 'manual-pos-1')
-        before = self.state()
+        before = self.state(v4, 4)
+        # Explicitly verify the upgraded synthetic v4 database, not the default test root.
+        counts = {table: len(rows) for table, rows in before['tables'].items()}
+        self.assertEqual(counts['schedule_rule'], 1)
+        self.assertEqual(counts['schedule_exception'], 1)
+        self.assertEqual(counts['schedule_receipt'], 2)
+        self.assertEqual(counts['feed_run'], 2)
+        self.assertEqual(counts['feed_item'], 1)
+        self.assertEqual(counts['feed_revision'], 2)
+        self.assertEqual(counts['feed_user'], 1)
+        self.assertEqual(counts['feed_intent'], 1)
+        self.assertEqual(counts['feed_receipt'], 3)
+        self.assertEqual(counts['position'], 3)
+        self.assertEqual(counts['application_ref'], 1)
+        self.assertEqual(before['inventory']['feed_receipt'][0], 3)
+        self.assertEqual({r[1] for r in before['tables']['feed_receipt']},
+                         {'accept-test-0001', 'accept-test-0002', 'accept-test-0003'})
+        self.assertEqual(sorted(r[0] for r in before['tables']['position']),
+                         sorted(['manual-pos-1', 'manual-pos-2', a['positionId']]))
+        self.assertEqual(before['tables']['feed_intent'], [(1, 'intend_apply')])
         saved = base / 'saved'
         restored = base / 'restored'
         backup(v4, saved)
+        self.assertEqual(self.state(saved, 4), before)
         restore(saved, restored)
-        self.assertEqual(self.state(), before)
-        with closing(connect(restored)) as db:
+        self.assertEqual(self.state(restored, 4), before)
+        with closing(connect(restored, version=4)) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (4,))
             self.assertEqual(db.execute("SELECT count(*) FROM feed_receipt").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT count(*) FROM feed_user WHERE item_id=1").fetchone(), (1,))
