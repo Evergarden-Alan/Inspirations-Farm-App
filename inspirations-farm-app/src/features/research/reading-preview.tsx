@@ -16,7 +16,8 @@ function previewText(preview: ReadingPreview): string {
     lines.push(`## ${section.title}`);
     if (section.items.length === 0) lines.push(section.empty);
     for (const item of section.items) {
-      lines.push(`- ${item.text}`);
+      const tag = item.status === "draft" ? "未保存草稿" : item.status === "saved" ? "已保存" : null;
+      lines.push(`- ${tag ? `[${tag}] ` : ""}${item.text}`);
       for (const ref of item.refs) lines.push(`  （依据：${ref.locator}）`);
     }
     lines.push("");
@@ -72,12 +73,12 @@ export function ReadingPreviewDialog({
           </button>
         </div>
         <p className="mt-1 text-xs text-[var(--farm-muted)]">
-          仅预览，不会写入 Obsidian、GitHub 或任何文件；来源事实、机器解释、个人理解与问题分区显示。
+          仅预览，不会写入 Obsidian、GitHub 或任何文件；来源事实、机器解释、个人理解与问题分区显示。已保存与未保存草稿分开标明。
         </p>
         <div className="mt-3 space-y-2 text-sm">
           <h3 className="farm-display text-base font-semibold text-[var(--farm-ink)]">{preview.title}</h3>
           <p className="text-xs text-[var(--farm-muted)]">
-            {preview.version} · {preview.level}{preview.withdrawn ? " · 已撤回（来源内容隐藏）" : ""}{preview.draft ? " · 含未保存草稿" : ""}
+            版本 {preview.version} · {preview.level}{preview.withdrawn ? " · 已撤回（来源内容隐藏）" : ""}{preview.draft ? " · 含未保存草稿" : ""}
           </p>
           {preview.sections.map((section) => (
             <section key={section.key} className="rounded-xl border border-[var(--farm-line)] p-3">
@@ -88,6 +89,11 @@ export function ReadingPreviewDialog({
                 <ul className="mt-1 space-y-1">
                   {section.items.map((item, index) => (
                     <li key={index} className="whitespace-pre-wrap break-words text-xs text-[var(--farm-text)]">
+                      {item.status && (
+                        <span className="mr-1 rounded bg-[var(--farm-paper-deep)] px-1 py-0.5 text-[10px] text-[var(--farm-muted)]">
+                          {item.status === "draft" ? `未保存草稿${item.step ? ` · 阶段 ${item.step}` : ""}` : item.step ? `已保存 · 阶段 ${item.step}` : "已保存"}
+                        </span>
+                      )}
                       {item.text}
                       {item.refs.length > 0 && (
                         <span className="block text-[11px] text-[var(--farm-muted)]">

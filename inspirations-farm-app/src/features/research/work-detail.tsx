@@ -16,9 +16,13 @@ export function WorkDetail({
   draft,
   libraryRevision,
   linkedObjects,
+  viewMode,
+  conflict,
   onBack,
   onRetry,
   onMode,
+  onRememberMode,
+  onResetMode,
   onFlags,
   onStep,
   onText,
@@ -41,9 +45,13 @@ export function WorkDetail({
   draft: StudyDraftState;
   libraryRevision: number;
   linkedObjects: ResearchObject[];
+  viewMode: "deep" | "light" | null;
+  conflict: { localText: string; serverText: string; onRetry: () => void; onTakeServer: () => void } | null;
   onBack: () => void;
   onRetry: () => void;
-  onMode: (mode: "deep" | "light" | null) => void;
+  onMode: (mode: "deep" | "light") => void;
+  onRememberMode: () => void;
+  onResetMode: () => void;
   onFlags: (key: "saved" | "later") => void;
   onStep: (step: number) => void;
   onText: (text: string) => void;
@@ -73,7 +81,8 @@ export function WorkDetail({
   }
   const payload = detail.current.payload;
   const isNews = payload?.type === "news";
-  const mode = isNews ? "news" : (detail.library.mode ?? detail.card?.mode ?? "light");
+  const savedMode = detail.library.mode ?? detail.card?.mode ?? "light";
+  const mode = isNews ? "news" : (viewMode ?? savedMode);
   const card = detail.card;
   const withdrawn = detail.current.status === "withdrawn";
   const otherVersions = detail.versions.filter((v) => v.vid !== detail.current.vid);
@@ -119,6 +128,17 @@ export function WorkDetail({
       <h1 className="farm-display text-2xl font-semibold text-[var(--farm-ink)]">
         {payload?.title ?? (withdrawn ? "材料已撤回" : "材料暂不可展示")}
       </h1>
+      {conflict && (
+        <section role="alert" className="space-y-2 rounded-xl border border-[var(--farm-warning-line)] bg-[var(--farm-warning-bg)] px-3 py-2 text-xs text-[var(--farm-warning)]">
+          <p>内容已更新，保存被拒绝；你的本地草稿仍保留，核对后再决定是否覆盖。</p>
+          <p>远端最新记录：{conflict.serverText || "（空）"}</p>
+          <p>本地未保存：{conflict.localText || "（空）"}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={conflict.onTakeServer} className="min-h-9 underline">采用远端内容</button>
+            <button type="button" disabled={!writeEnabled || busy} onClick={conflict.onRetry} className="min-h-9 underline disabled:opacity-50">用本地内容重新保存</button>
+          </div>
+        </section>
+      )}
       {card && (
         <p className="text-xs text-[var(--farm-muted)]">
           推荐理由：{card.reason} · 本期读法：{card.mode}
@@ -152,7 +172,7 @@ export function WorkDetail({
                 key={value}
                 type="button"
                 aria-pressed={mode === value}
-                disabled={!writeEnabled || busy || withdrawn}
+                disabled={busy || withdrawn}
                 onClick={() => onMode(value)}
                 className="min-h-11 rounded-xl px-4 text-sm text-[var(--farm-ink)] aria-pressed:bg-[var(--farm-green-soft)] aria-pressed:font-semibold aria-pressed:text-[var(--farm-green)] disabled:opacity-50"
               >
@@ -160,27 +180,40 @@ export function WorkDetail({
               </button>
             ))}
           </div>
+          {viewMode !== null && viewMode !== savedMode && (
+            <span className="text-xs text-[var(--farm-muted)]">
+              临时查看（不写入）·{" "}
+              <button
+                type="button"
+                disabled={!writeEnabled || busy}
+                onClick={onRememberMode}
+                className="min-h-9 underline disabled:opacity-50"
+              >
+                仅此篇记住读法
+              </button>
+            </span>
+          )}
           {detail.library.mode ? (
             <span className="text-xs text-[var(--farm-muted)]">
               仅本篇覆盖 ·{" "}
               <button
                 type="button"
                 disabled={!writeEnabled || busy}
-                onClick={() => onMode(null)}
+                onClick={onResetMode}
                 className="min-h-9 underline disabled:opacity-50"
               >
-                恢复本期默认
+                恢复默认
               </button>
             </span>
           ) : (
-            <span className="text-xs text-[var(--farm-muted)]">本期读法 · 单篇可切换</span>
+            viewMode === null && <span className="text-xs text-[var(--farm-muted)]">本期读法 · 单篇可切换</span>
           )}
         </div>
       )}
 
       {!writeEnabled && (
         <p className="rounded-xl border border-[var(--farm-warning-line)] bg-[var(--farm-warning-bg)] px-3 py-2 text-xs text-[var(--farm-warning)]">
-          当前为只读模式：可以查看材料与核对结果，不能创建或更新个人记录。
+          当前为只读模式：可以查看材料、临时切换读法与核对结果，不能保存个人记录。
         </p>
       )}
 

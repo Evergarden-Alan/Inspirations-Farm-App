@@ -230,6 +230,34 @@ test("research client validates responses, maps conflicts and bounds failure", a
   );
 });
 
+test("detail 409 keeps SNAPSHOT_CHANGED and writes keep definite rejection codes", async () => {
+  const opts = (response) => ({
+    request: async () => response,
+    signal: new AbortController().signal,
+  });
+  await assert.rejects(
+    readResearchDetail(`http://x/api/research/works/${contract.detail.work.wid}`, opts(Response.json({ code: "SNAPSHOT_CHANGED" }, { status: 409 }))),
+    (err) => err instanceof ResearchRequestError && err.code === "SNAPSHOT_CHANGED",
+  );
+  await assert.rejects(
+    readResearchPage("http://x/api/research?view=brief", opts(Response.json({ code: "SNAPSHOT_CHANGED" }, { status: 409 }))),
+    (err) => err instanceof ResearchRequestError && err.code === "SNAPSHOT_CHANGED",
+  );
+  const tooLarge = await postResearchCommand("http://x/api/research/commands", contract.command,
+    opts(Response.json({ code: "TOO_LARGE" }, { status: 413 })));
+  assert.deepEqual(tooLarge, { status: 413, code: "TOO_LARGE" });
+  const invalid = await postResearchCommand("http://x/api/research/commands", { ...contract.command, extra: 1 }, opts(Response.json({})));
+  assert.deepEqual(invalid, { status: 400, code: "INVALID_INPUT" });
+  const disabled = await postResearchCommand("http://x/api/research/commands", contract.command,
+    opts(Response.json({ code: "RESEARCH_WRITE_DISABLED" }, { status: 503 })));
+  assert.deepEqual(disabled, { status: 503, code: "RESEARCH_WRITE_DISABLED" });
+  await assert.rejects(
+    postResearchCommand("http://x/api/research/commands", contract.command,
+      opts(Response.json({ code: "RESEARCH_UNAVAILABLE" }, { status: 503 }))),
+    (err) => err instanceof ResearchRequestError && err.code === "RESEARCH_UNAVAILABLE",
+  );
+});
+
 test("route files guard before handling and use dynamic params", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   for (const [path, method] of [

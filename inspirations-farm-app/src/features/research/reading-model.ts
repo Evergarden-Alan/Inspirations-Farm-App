@@ -8,7 +8,15 @@ export type Draft = {
   dirty: boolean;
 };
 
-export type DraftMap = Record<string, { step: number; text: string; dirty: boolean }>;
+export type DraftEntry = {
+  step: number;
+  text: string;
+  dirty: boolean;
+  originalText?: string;
+  baseRevision?: number;
+};
+
+export type DraftMap = Record<string, DraftEntry>;
 
 export function draftKey(wid: string, vid: string, step: number): string {
   return `${wid}:${vid}:${step}`;
@@ -39,6 +47,77 @@ export function effectiveMode(input: {
 
 export function canSaveDeep(input: { draft: Draft; saving: boolean }): boolean {
   return !input.saving && input.draft.mode === "deep";
+}
+
+export function isDirtyEntry(entry: DraftEntry | undefined, savedText: string): boolean {
+  if (!entry) return false;
+  return entry.dirty && entry.text !== savedText;
+}
+
+export function putDraft(
+  previous: DraftMap,
+  wid: string,
+  vid: string,
+  step: number,
+  text: string,
+  originalText: string,
+  baseRevision: number,
+): DraftMap {
+  const key = draftKey(wid, vid, step);
+  const next = { ...previous };
+  if (text === originalText) {
+    delete next[key];
+    return next;
+  }
+  const existing = previous[key];
+  next[key] = {
+    step,
+    text,
+    dirty: true,
+    originalText: existing?.originalText ?? originalText,
+    baseRevision: existing?.baseRevision ?? baseRevision,
+  };
+  return next;
+}
+
+export function hasDirtyDrafts(map: DraftMap): boolean {
+  return Object.values(map).some((entry) => entry.dirty);
+}
+
+/** A confirmed save only retires the exact text that was submitted; newer edits stay dirty. */
+export function reconcileSavedDraft(
+  entry: DraftEntry | undefined,
+  submittedText: string,
+  newRevision: number,
+): DraftEntry | undefined {
+  if (!entry) return undefined;
+  if (entry.text === submittedText) return undefined;
+  return {
+    ...entry,
+    dirty: entry.text !== submittedText,
+    originalText: submittedText,
+    baseRevision: newRevision,
+  };
+}
+
+/** Reconcile every stored step against the server notes that were just confirmed. */
+export function pruneSavedDrafts(
+  previous: DraftMap,
+  wid: string,
+  vid: string,
+  notes: ReadonlyArray<{ text: string }>,
+): DraftMap {
+  let changed = false;
+  const next = { ...previous };
+  for (let index = 0; index < notes.length; index++) {
+    const key = draftKey(wid, vid, index + 1);
+    const entry = next[key];
+    if (entry && entry.text === notes[index].text) {
+      delete next[key];
+      changed = true;
+    }
+  }
+  return changed ? next : previous;
 }
 
 export function keepUnsentDrafts(previous: DraftMap, wid: string, vid: string, drafts: Array<{ step: number; text: string }>, savedSteps: Set<number>): DraftMap {

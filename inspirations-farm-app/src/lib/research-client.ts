@@ -82,11 +82,22 @@ async function readBounded(response: Response, signal: AbortSignal, budgetMs: nu
   }
 }
 
-function statusError(response: Response): ResearchRequestError {
-  if (response.status === 404) return new ResearchRequestError(404, "NOT_FOUND");
-  if (response.status === 409) return new ResearchRequestError(409, "CONFLICT");
-  if (response.status === 400) return new ResearchRequestError(400, "INVALID_INPUT");
-  return new ResearchRequestError(response.status, "RESEARCH_UNAVAILABLE");
+async function readErrorCode(response: Response, signal: AbortSignal): Promise<string | null> {
+  try {
+    const chunk = await readBounded(response, signal, 500);
+    const raw = chunk as { code?: unknown } | null;
+    if (raw && typeof raw.code === "string" && /^[A-Z_]{1,64}$/.test(raw.code)) return raw.code;
+  } catch {
+    // body may be empty, oversized or already consumed
+  }
+  return null;
+}
+
+function statusError(status: number, code: string | null): ResearchRequestError {
+  if (status === 404) return new ResearchRequestError(404, code ?? "NOT_FOUND");
+  if (status === 409) return new ResearchRequestError(409, code ?? "CONFLICT");
+  if (status === 400) return new ResearchRequestError(400, code ?? "INVALID_INPUT");
+  return new ResearchRequestError(status, code ?? "RESEARCH_UNAVAILABLE");
 }
 
 async function requestWithBudget(opts: FetchOptions, url: string, init: RequestInit, budgetMs: number): Promise<Response> {
@@ -112,8 +123,9 @@ async function requestWithBudget(opts: FetchOptions, url: string, init: RequestI
 
 async function readValidated<T>(response: Response, opts: FetchOptions, validate: (x: unknown) => T, budget: number, verify?: (x: T) => void): Promise<T> {
   if (response.status !== 200) {
+    const code = await readErrorCode(response, opts.signal);
     void response.body?.cancel().catch(() => {});
-    throw statusError(response);
+    throw statusError(response.status, code);
   }
   const raw = await readBounded(response, opts.signal, budget);
   try {
@@ -174,7 +186,12 @@ export async function postResearchCommand(
   body: ResearchCommand,
   opts: FetchOptions & { budgetMs?: number },
 ): Promise<{ status: number; receipt?: ResearchReceipt; code?: string }> {
-  const validated = validateResearchCommand(body);
+  let validated: ResearchCommand;
+  try {
+    validated = validateResearchCommand(body);
+  } catch {
+    return { status: 400, code: "INVALID_INPUT" };
+  }
   const budget = Math.min(3000, opts.budgetMs ?? 3000);
   const deadline = performance.now() + budget;
   const res = await requestWithBudget(
@@ -204,9 +221,13 @@ export async function postResearchCommand(
   } catch {
     raw = {};
   }
-  if (res.status === 400 || res.status === 404 || res.status === 409) {
-    const code = (raw as { code?: unknown } | null)?.code;
-    return { status: res.status, code: typeof code === "string" ? code : "CONFLICT" };
+  const code = (raw as { code?: unknown } | null)?.code;
+  const text = typeof code === "string" ? code : undefined;
+  if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 413) {
+    return { status: res.status, code: text ?? (res.status === 413 ? "TOO_LARGE" : "CONFLICT") };
+  }
+  if (res.status === 503 && (text === "RESEARCH_WRITE_DISABLED" || text === "RESEARCH_DISABLED")) {
+    return { status: res.status, code: text };
   }
   throw new ResearchRequestError(res.status, "RESEARCH_UNAVAILABLE");
 }

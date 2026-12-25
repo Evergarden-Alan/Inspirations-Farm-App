@@ -48,3 +48,24 @@ test("replayed operation id after page loss is not duplicated", () => {
   registry.markPending("op-1");
   assert.equal(registry.forTarget("work:w1").length, 1);
 });
+
+test("resolved records drop note text; multiple targets stay independently verifiable", () => {
+  const registry = new ResearchPendingRegistry();
+  registry.reserve({ ...cmd("op-note", "work:w1"), action: "checkpoint", payload: { vid: "v1", stage: 2, text: "私人正文", locator: "" } }, "私人正文");
+  registry.markPending("op-note", "私人正文");
+  registry.reserve(cmd("op-other", "work:w2"), "另一个正文");
+  registry.markPending("op-other", "另一个正文");
+  registry.resolve("op-note", { operationId: "op-note", target: "work:w1", revision: 1, action: "checkpoint", appliedAt: "t" });
+  const resolved = registry.snapshot().find((record) => record.operationId === "op-note");
+  assert.equal(resolved.phase, "resolved");
+  assert.equal(resolved.draft, undefined);
+  assert.equal(JSON.stringify(resolved.command.payload).includes("私人正文"), false);
+  assert.equal(registry.unresolved().map((record) => record.operationId).join(","), "op-other");
+  assert.ok(registry.activeForTarget("work:w2"));
+  registry.forget("op-note");
+  assert.equal(registry.snapshot().some((record) => record.operationId === "op-note"), false);
+  assert.equal(registry.snapshot().length, 1);
+  registry.clearAll();
+  assert.equal(registry.unresolved().length, 0);
+  assert.equal(registry.snapshot().length, 0);
+});

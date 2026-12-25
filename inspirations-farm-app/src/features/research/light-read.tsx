@@ -15,7 +15,7 @@ export function LightRead({
   reading: ResearchDetail["reading"];
   writeEnabled: boolean;
   busy: boolean;
-  onMode: (mode: "deep" | "light" | null) => void;
+  onMode: (mode: "deep" | "light") => void;
   onLightDone: (value: boolean) => void;
   onPreview: () => void;
 }) {
@@ -55,7 +55,7 @@ export function LightRead({
         </button>
         <button
           type="button"
-          disabled={!writeEnabled || busy}
+          disabled={busy}
           onClick={() => onMode("deep")}
           className="min-h-11 rounded-xl border border-[var(--farm-line)] px-4 text-sm text-[var(--farm-ink)] disabled:opacity-50"
         >

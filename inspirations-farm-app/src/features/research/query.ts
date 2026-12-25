@@ -7,10 +7,11 @@ export interface ResearchQuery {
   vid: string | null;
   iid: string | null;
   cursor: string | null;
+  mode: "deep" | "light" | null;
 }
 
 export const EMPTY_RESEARCH_QUERY: ResearchQuery = {
-  view: "brief", oid: null, wid: null, vid: null, iid: null, cursor: null,
+  view: "brief", oid: null, wid: null, vid: null, iid: null, cursor: null, mode: null,
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -35,11 +36,14 @@ export function parseResearchQuery(params: URLSearchParams): ResearchQuery {
     // oid is still required by the API for linked view; reject malformed silently to brief.
     oid = null;
   }
+  const rawMode = pick("mode");
+  const mode = rawMode === "deep" || rawMode === "light" ? rawMode : null;
   return {
     view: view === "linked" && oid === null ? "brief" : view,
     oid: view === "linked" ? oid : null,
     wid, vid, iid,
     cursor: null,
+    mode,
   };
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ResearchPage, ResearchPageItem } from "@/lib/research-contract";
+import type { ResearchObject, ResearchPage, ResearchPageItem } from "@/lib/research-contract";
 import type { ResearchViewId } from "./query";
 
 const TABS: Array<{ id: ResearchViewId; label: string }> = [
@@ -23,6 +23,15 @@ export function BriefList({
   refreshing,
   writeEnabled,
   busyTarget,
+  linkedOid,
+  linkedPickOpen,
+  linkedObjects,
+  objectsLoading,
+  objectsError,
+  onRetryObjects,
+  onChooseLinkedOpen,
+  onChooseLinked,
+  onCancelLinkedPick,
   onView,
   onOpen,
   onLoadMore,
@@ -38,6 +47,15 @@ export function BriefList({
   refreshing: boolean;
   writeEnabled: boolean;
   busyTarget: string | null;
+  linkedOid: string | null;
+  linkedPickOpen: boolean;
+  linkedObjects: ResearchObject[];
+  objectsLoading: boolean;
+  objectsError: string | null;
+  onRetryObjects: () => void;
+  onChooseLinkedOpen: () => void;
+  onChooseLinked: (oid: string) => void;
+  onCancelLinkedPick: () => void;
   onView: (view: ResearchViewId) => void;
   onOpen: (item: { wid: string; vid: string }) => void;
   onLoadMore: () => void;
@@ -105,6 +123,41 @@ export function BriefList({
         </div>
       </div>
 
+      {linkedPickOpen && (
+        <section className="rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-3 text-sm" aria-label="选择要筛选的主题或问题">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="farm-display text-base font-semibold text-[var(--farm-ink)]">选择要筛选的主题或问题</h2>
+            <button type="button" onClick={onCancelLinkedPick} className="min-h-9 text-xs underline">取消</button>
+          </div>
+          {objectsLoading && <p className="mt-2 text-xs text-[var(--farm-muted)]">正在读取主题与问题…</p>}
+          {objectsError && (
+            <p className="farm-alert-error mt-2 px-3 py-2 text-xs" role="alert">
+              {objectsError}
+              <button type="button" onClick={onRetryObjects} className="ml-2 underline">重新读取</button>
+            </p>
+          )}
+          {!objectsLoading && !objectsError && linkedObjects.length === 0 && (
+            <p className="mt-2 text-xs text-[var(--farm-muted)]">还没有主题或问题，可在某篇材料详情中新建并关联。</p>
+          )}
+          {linkedObjects.length > 0 && (
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {linkedObjects.map((obj) => (
+                <li key={obj.oid}>
+                  <button
+                    type="button"
+                    aria-pressed={linkedOid === obj.oid}
+                    onClick={() => onChooseLinked(obj.oid)}
+                    className="min-h-11 rounded-xl border border-[var(--farm-line)] px-3 text-xs aria-pressed:bg-[var(--farm-green-soft)] aria-pressed:font-semibold"
+                  >
+                    {obj.kind === "question" ? "问题" : "主题"}：{obj.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {error && (
         <div className="farm-alert-error flex flex-wrap items-center gap-2 px-3 py-2 text-xs" role="alert">
           {error}
@@ -112,6 +165,14 @@ export function BriefList({
         </div>
       )}
       {stale && <p className="text-xs text-[var(--farm-muted)]">当前显示上次成功读取的内容，只读；恢复后请重新读取。</p>}
+      {view === "linked" && linkedOid && (
+        <p className="text-xs text-[var(--farm-muted)]">
+          已按所选主题或问题筛选 ·{" "}
+          <button type="button" disabled={refreshing} onClick={onChooseLinkedOpen} className="min-h-9 underline disabled:opacity-50">
+            更换筛选
+          </button>
+        </p>
+      )}
       {status === "loading" && <p className="py-6 text-center text-sm text-[var(--farm-muted)]">正在读取…</p>}
       {status === "failed" && !page && (
         <div className="rounded-2xl border border-[var(--farm-line)] bg-[var(--farm-paper)] p-6 text-center text-sm text-[var(--farm-muted)]">

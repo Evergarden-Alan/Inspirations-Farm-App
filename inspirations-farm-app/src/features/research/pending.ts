@@ -63,7 +63,18 @@ export class ResearchPendingRegistry {
   resolve(operationId: string, receipt: ResearchReceipt): void {
     const record = this.records.get(operationId);
     if (!record) return;
-    this.records.set(operationId, { ...record, phase: "resolved", receipt, draft: undefined });
+    this.records.set(operationId, {
+      ...record,
+      phase: "resolved",
+      receipt,
+      draft: undefined,
+      command: withoutNoteText(record.command),
+    });
+    this.publish();
+  }
+
+  forget(operationId: string): void {
+    if (!this.records.delete(operationId)) return;
     this.publish();
   }
 
@@ -86,6 +97,14 @@ export class ResearchPendingRegistry {
     this.cachedUnresolved = this.cached.filter((r) => r.phase !== "resolved");
     for (const listener of this.listeners) listener();
   }
+}
+
+function withoutNoteText(command: ResearchCommand): ResearchCommand {
+  if (command.action !== "checkpoint") return command;
+  const payload = { ...command.payload };
+  if ("text" in payload) payload.text = "";
+  if ("locator" in payload) payload.locator = "";
+  return { ...command, payload };
 }
 
 export function newPaperOperationId(create: () => string): string {

@@ -11,6 +11,8 @@ export function ObjectLinkDialog({
   linked,
   writeEnabled,
   busy,
+  error,
+  onRetry,
   onClose,
   onLinkExisting,
   onCreate,
@@ -20,6 +22,8 @@ export function ObjectLinkDialog({
   linked: string[];
   writeEnabled: boolean;
   busy: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onClose: () => void;
   onLinkExisting: (oid: string) => void;
   onCreate: (kind: "topic" | "question", label: string) => void;
@@ -53,6 +57,15 @@ export function ObjectLinkDialog({
           <button ref={closeRef} type="button" aria-label="关闭关联" onClick={close} className="flex size-11 items-center justify-center rounded-xl text-[var(--farm-muted)]">✕</button>
         </div>
         <p className="mt-1 text-xs text-[var(--farm-muted)]">仅建立关联，不订阅或启动调研；解除关联不删除材料、笔记或其他关联。</p>
+        {error && (
+          <p className="farm-alert-error mt-3 px-3 py-2 text-xs" role="alert">
+            {error}
+            {onRetry && <button type="button" onClick={onRetry} className="ml-2 underline">重新读取</button>}
+          </p>
+        )}
+        {!error && objects.length === 0 && (
+          <p className="mt-3 text-xs text-[var(--farm-muted)]">还没有已有主题或问题，可在下方新建并关联。</p>
+        )}
         {available.length > 0 && (
           <div className="mt-3">
             <p className="text-xs font-semibold text-[var(--farm-ink)]">已有主题或问题</p>

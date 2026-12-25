@@ -9,6 +9,7 @@ import {
 } from "@/lib/research-client";
 import type {
   ResearchCommand,
+  ResearchObject,
   ResearchObjects,
   ResearchPreferences,
   ResearchReceipt,
@@ -25,7 +26,12 @@ import {
   type ResearchQuery,
 } from "./query";
 import { useResearchDetail, useResearchList } from "./use-research";
-import { draftKey, keepUnsentDrafts, mayFinish, type DraftMap } from "./reading-model";
+import {
+  draftKey,
+  mayFinish,
+  pruneSavedDrafts,
+  type DraftMap,
+} from "./reading-model";
 import { initialStep, shouldAskBeforeSwitch } from "./study-actions";
 import {
   createObjectCommand,
@@ -38,16 +44,20 @@ import {
   replacePreferencesCommand,
   stageCommand,
 } from "./commands";
-import { useResearchPending, useResearchPendingRegistry } from "./research-provider";
+import { useResearchPendingRegistry } from "./research-provider";
+import { useResearchDraftStore, useResearchDrafts } from "./draft-provider";
 import { RESEARCH_PENDING_EVENT } from "./pending-events";
 
 function sameOriginRequest(url: string, init?: RequestInit) {
   return fetch(url, { ...init, credentials: "same-origin" });
 }
 
-async function sendCommand(command: ResearchCommand): Promise<
-  { ok: true; receipt: ResearchReceipt } | { ok: false; pending: true; code: "PENDING" } | { ok: false; pending: false; code: string }
-> {
+type SendOutcome =
+  | { ok: true; receipt: ResearchReceipt }
+  | { ok: false; definite: false; code: "PENDING" }
+  | { ok: false; definite: true; code: string; status?: number };
+
+async function sendCommand(command: ResearchCommand): Promise<SendOutcome> {
   try {
     const result = await postResearchCommand("/api/research/commands", command, {
       request: sameOriginRequest,
@@ -55,11 +65,25 @@ async function sendCommand(command: ResearchCommand): Promise<
       budgetMs: 3000,
     });
     if (result.status === 200 && result.receipt) return { ok: true, receipt: result.receipt };
-    return { ok: false, pending: false, code: result.code ?? "CONFLICT" };
+    const code = result.code ?? "CONFLICT";
+    // Explicit server rejections (4xx or write-disabled) are definite: nothing committed.
+    const definite = result.status >= 400 && result.status < 500
+      || (result.status === 503 && (code === "RESEARCH_WRITE_DISABLED" || code === "RESEARCH_DISABLED"));
+    if (definite) return { ok: false, definite: true, code, status: result.status };
+    return { ok: false, definite: false, code: "PENDING" };
   } catch {
-    return { ok: false, pending: true, code: "PENDING" };
+    return { ok: false, definite: false, code: "PENDING" };
   }
 }
+
+type CommandOutcome = "ok" | "pending" | "rejected" | "conflict" | "skipped" | "conflict_operation";
+
+type ConflictInfo = {
+  target: string;
+  operationId: string;
+  localText: string;
+  submittedRevision: number;
+};
 
 export function ResearchView({
   researchEnabled,
@@ -69,37 +93,129 @@ export function ResearchView({
   writeEnabled: boolean;
 }) {
   const [query, setQuery] = useState<ResearchQuery>(EMPTY_RESEARCH_QUERY);
+  const [detailSnapshot, setDetailSnapshot] = useState<string | null>(null);
   const [screen, setScreen] = useState<"list" | "preferences">("list");
   const [preferences, setPreferences] = useState<ResearchPreferences | null>(null);
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const [objects, setObjects] = useState<ResearchObjects | null>(null);
-  const [draftMap, setDraftMap] = useState<DraftMap>({});
+  const [objectsError, setObjectsError] = useState<string | null>(null);
+  const [objectsLoading, setObjectsLoading] = useState(false);
+  const [tempMode, setTempMode] = useState<{ wid: string; vid: string; mode: "deep" | "light" } | null>(null);
+  const [conflict, setConflict] = useState<ConflictInfo | null>(null);
+  const [linkedPickOpen, setLinkedPickOpen] = useState(false);
   const [savingLabel, setSavingLabel] = useState<string | null>(null);
   const [busyTarget, setBusyTarget] = useState<string | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const registry = useResearchPendingRegistry();
-  const pendingRecords = useResearchPending();
+  const draftStore = useResearchDraftStore();
+  const drafts: DraftMap = useResearchDrafts();
   const lastScrollRef = useRef(0);
+  const awaitingSnapshotRef = useRef(false);
+  const preferencesRequestRef = useRef(0);
+  const objectsRequestRef = useRef(0);
+  const viewStateRef = useRef<{ wid: string | null; vid: string | null; step: number | null }>({
+    wid: null, vid: null, step: null,
+  });
 
   const list = useResearchList(researchEnabled, query);
-  const snapshot = list.page?.snapshot ?? null;
   const listReloadRef = useRef(list.reload);
   useEffect(() => {
     listReloadRef.current = list.reload;
   }, [list.reload]);
   const onSnapshotChanged = useCallback(() => {
+    awaitingSnapshotRef.current = true;
     listReloadRef.current();
   }, []);
-  const detailState = useResearchDetail(researchEnabled, query.wid, query.vid, null, onSnapshotChanged);
+  const detailState = useResearchDetail(researchEnabled, query.wid, query.vid, detailSnapshot, onSnapshotChanged);
+
+  useEffect(() => {
+    if (!awaitingSnapshotRef.current || !list.page?.snapshot) return;
+    awaitingSnapshotRef.current = false;
+    const nextSnapshot = list.page.snapshot;
+    setDetailSnapshot(nextSnapshot);
+    if (query.wid) detailState.refresh(nextSnapshot);
+  }, [list.page?.snapshot, query.wid, detailState]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const timer = setTimeout(() => {
       setQuery(parseResearchQuery(new URL(window.location.href).searchParams));
     }, 0);
-    return () => clearTimeout(timer);
+    const onPop = () => {
+      setQuery(parseResearchQuery(new URL(window.location.href).searchParams));
+    };
+    window.addEventListener("popstate", onPop);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("popstate", onPop);
+    };
   }, []);
+
+  const loadPreferences = useCallback(async () => {
+    if (!researchEnabled) return;
+    const requestId = ++preferencesRequestRef.current;
+    try {
+      const result = await readResearchPreferences("/api/research/preferences", {
+        request: sameOriginRequest,
+        signal: new AbortController().signal,
+        budgetMs: 2500,
+      });
+      if (requestId !== preferencesRequestRef.current) return;
+      setPreferences(result);
+      setPreferenceError(null);
+    } catch {
+      if (requestId !== preferencesRequestRef.current) return;
+      setPreferenceError("暂时无法读取关注配置");
+    }
+  }, [researchEnabled]);
+
+  const loadObjects = useCallback(async () => {
+    if (!researchEnabled) return;
+    const requestId = ++objectsRequestRef.current;
+    setObjectsLoading(true);
+    setObjectsError(null);
+    try {
+      const collected: ResearchObject[] = [];
+      let cursor: string | null = null;
+      for (let pageIndex = 0; pageIndex < 40; pageIndex++) {
+        const url = cursor
+          ? `/api/research/objects?cursor=${encodeURIComponent(cursor)}`
+          : "/api/research/objects";
+        const result = await readResearchObjects(url, {
+          request: sameOriginRequest,
+          signal: new AbortController().signal,
+          budgetMs: 2500,
+        });
+        if (requestId !== objectsRequestRef.current) return;
+        collected.push(...result.items);
+        cursor = result.next;
+        if (!cursor) break;
+      }
+      setObjects({ items: collected, next: null });
+    } catch {
+      if (requestId !== objectsRequestRef.current) return;
+      setObjectsError("暂时无法读取主题或问题列表");
+    } finally {
+      if (requestId === objectsRequestRef.current) setObjectsLoading(false);
+    }
+  }, [researchEnabled]);
+
+  useEffect(() => {
+    if (!researchEnabled) return;
+    if (screen === "preferences") {
+      const timer = setTimeout(() => { void loadPreferences(); }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [researchEnabled, screen, loadPreferences]);
+
+  useEffect(() => {
+    if (!researchEnabled) return;
+    if (query.wid || linkedPickOpen || linkOpen) {
+      const timer = setTimeout(() => { void loadObjects(); }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [researchEnabled, query.wid, linkedPickOpen, linkOpen, loadObjects]);
 
   useEffect(() => {
     const onResolved = (event: Event) => {
@@ -112,64 +228,17 @@ export function ResearchView({
         detailState.refresh(null);
         list.reload();
       }
+      registry.forget(operationId);
     };
     window.addEventListener(RESEARCH_PENDING_EVENT, onResolved);
     return () => window.removeEventListener(RESEARCH_PENDING_EVENT, onResolved);
-  }, [detailState, list, registry, snapshot]);
+  }, [detailState, list, registry, loadPreferences, loadObjects]);
 
 
-  useEffect(() => {
-    if (!query.wid) return;
-  }, [pendingRecords, query.wid, registry]);
-
-  async function loadPreferences() {
-    if (!researchEnabled) return;
-    try {
-      const result = await readResearchPreferences("/api/research/preferences", {
-        request: sameOriginRequest,
-        signal: new AbortController().signal,
-        budgetMs: 2500,
-      });
-      setPreferences(result);
-      setPreferenceError(null);
-    } catch {
-      setPreferenceError("暂时无法读取关注配置");
-    }
-  }
-
-  async function loadObjects() {
-    if (!researchEnabled) return;
-    try {
-      const result = await readResearchObjects("/api/research/objects", {
-        request: sameOriginRequest,
-        signal: new AbortController().signal,
-        budgetMs: 2500,
-      });
-      setObjects(result);
-    } catch {
-      setObjects({ items: [], next: null });
-    }
-  }
-
-  useEffect(() => {
-    if (!researchEnabled) return;
-    if (screen === "preferences") {
-      const timer = setTimeout(() => { void loadPreferences(); }, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [researchEnabled, screen]);
-
-  useEffect(() => {
-    if (!researchEnabled) return;
-    if (query.wid) {
-      const timer = setTimeout(() => { void loadObjects(); }, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [researchEnabled, query.wid]);
-
-  function updateQuery(patch: Partial<ResearchQuery>) {
+  function updateQuery(patch: Partial<ResearchQuery>, opts: { push?: boolean } = {}) {
     setQuery((current) => {
       const next = { ...current, ...patch };
+      if (next.view !== "linked") next.oid = null;
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         const params = new URLSearchParams();
@@ -179,8 +248,10 @@ export function ResearchView({
         if (next.wid) params.set("wid", next.wid);
         if (next.vid) params.set("vid", next.vid);
         if (next.iid) params.set("iid", next.iid);
+        if (next.mode) params.set("mode", next.mode);
         url.search = params.toString();
-        window.history.replaceState(null, "", url.toString());
+        if (opts.push) window.history.pushState(null, "", url.toString());
+        else window.history.replaceState(null, "", url.toString());
       }
       return next;
     });
@@ -190,51 +261,71 @@ export function ResearchView({
 
   function currentDraft() {
     if (!detail) return { step: 1, text: "", dirty: false };
-    const step = draftMap[draftKey(detail.work.wid, detail.current.vid, 0)]?.step ?? initialStep(detail);
-    const entry = draftMap[draftKey(detail.work.wid, detail.current.vid, step)];
+    const wid = detail.work.wid;
+    const vid = detail.current.vid;
+    const marker = drafts[draftKey(wid, vid, 0)];
+    const step = marker?.step ?? initialStep(detail);
+    const entry = drafts[draftKey(wid, vid, step)];
     return { step, text: entry?.text ?? detail.reading.notes[step - 1]?.text ?? "", dirty: entry?.dirty ?? false };
   }
 
-  function setDraftFor(step: number, text: string, dirty: boolean) {
+  function setDraftFor(step: number, text: string) {
     if (!detail) return;
-    const key = draftKey(detail.work.wid, detail.current.vid, step);
-    setDraftMap((current) => ({ ...current, [key]: { step, text, dirty } }));
+    const savedText = detail.reading.notes[step - 1]?.text ?? "";
+    draftStore.put(
+      detail.work.wid, detail.current.vid, step, text, savedText, detail.library.revision,
+    );
   }
 
   function chooseStep(step: number) {
     if (!detail) return;
     const wid = detail.work.wid;
     const vid = detail.current.vid;
-    const nextKey = draftKey(wid, vid, step);
-    const savedText = detail.reading.notes[step - 1]?.text ?? "";
-    if (!draftMap[nextKey] && savedText) {
-      setDraftMap((current) => ({ ...current, [nextKey]: { step, text: savedText, dirty: false } }));
-    }
-    updateQuery({ wid, vid, iid: detail.card?.iid ?? null });
-    setDraftMap((current) => ({ ...current, [draftKey(wid, vid, 0)]: { step, text: "", dirty: false } }));
+    const markerKey = draftKey(wid, vid, 0);
+    draftStore.replace({
+      ...draftStore.snapshot(),
+      [markerKey]: { step, text: "", dirty: false, originalText: "", baseRevision: detail.library.revision },
+    });
+    updateQuery({ wid, vid, iid: detail.card?.iid ?? null, mode: query.mode });
   }
 
   function openWork(item: { wid: string; vid: string }) {
     lastScrollRef.current = typeof window !== "undefined" ? window.scrollY : 0;
-    updateQuery({ wid: item.wid, vid: item.vid, iid: null });
+    const iid = query.view === "brief" ? list.page?.issue?.iid ?? null : null;
+    setDetailSnapshot(list.page?.snapshot ?? null);
+    setConflict(null);
+    setTempMode(null);
+    updateQuery({ wid: item.wid, vid: item.vid, iid, mode: null }, { push: true });
   }
 
   function backToList() {
-    updateQuery({ wid: null, vid: null, iid: null });
+    updateQuery({ wid: null, vid: null, iid: null, mode: null });
     if (typeof window !== "undefined") {
       requestAnimationFrame(() => window.scrollTo({ top: lastScrollRef.current }));
     }
   }
 
+  function markConflictCoordinate(command: ResearchCommand, localText: string) {
+    setConflict({
+      target: command.target,
+      operationId: command.operationId,
+      localText,
+      submittedRevision: command.expectedRevision,
+    });
+  }
+
   async function runCommand(
     command: ResearchCommand,
     opts: { draft?: string; onSuccess?: (receipt: ResearchReceipt) => void; busyKey?: string } = {},
-  ): Promise<boolean> {
-    if (!writeEnabled) return false;
+  ): Promise<CommandOutcome> {
+    if (!writeEnabled) {
+      toast.info("当前为只读模式，不能保存个人记录");
+      return "rejected";
+    }
     const record = registry.reserve(command, opts.draft);
     if (!record) {
       toast.info("上一次修改仍在等待确认，请先核对结果");
-      return false;
+      return "skipped";
     }
     if (opts.busyKey) setBusyTarget(opts.busyKey);
     try {
@@ -242,32 +333,52 @@ export function ResearchView({
       if (result.ok) {
         registry.resolve(command.operationId, result.receipt);
         opts.onSuccess?.(result.receipt);
-        return true;
+        registry.forget(command.operationId);
+        return "ok";
       }
-      if (result.pending) {
+      if (!result.definite) {
         registry.markPending(command.operationId, opts.draft);
         toast.info("结果待确认，请核对原操作；不会自动重试");
-        return false;
-      }
-      if (result.code === "REVISION_CONFLICT") {
-        registry.markPending(command.operationId, opts.draft);
-        toast.info("内容已更新，请核对后重试");
-        detailState.refresh(null);
-        list.reload();
-        return false;
-      }
-      if (result.code === "OPERATION_CONFLICT") {
-        registry.markPending(command.operationId, opts.draft);
-        toast.error("操作编号冲突，请核对原操作");
-        return false;
+        return "pending";
       }
       registry.release(command.operationId);
+      if (result.code === "REVISION_CONFLICT") {
+        markConflictCoordinate(command, opts.draft ?? "");
+        toast.info("内容已更新，请核对后重试");
+        if (command.target.startsWith("work:")) detailState.refresh(null);
+        list.reload();
+        return "conflict";
+      }
+      if (result.code === "OPERATION_CONFLICT") {
+        toast.error("操作编号冲突，请核对原操作");
+        return "conflict_operation";
+      }
+      if (result.code === "RESEARCH_WRITE_DISABLED" || result.code === "RESEARCH_DISABLED") {
+        toast.info("当前不能保存（写入已关闭）");
+        return "rejected";
+      }
+      if (result.code === "TOO_LARGE" || result.status === 413) {
+        toast.info("内容过长，未保存；请缩短后重试");
+        return "rejected";
+      }
+      if (result.code === "INVALID_INPUT" || result.status === 400) {
+        toast.info("输入无效，未保存");
+        return "rejected";
+      }
       toast.info(result.code === "NOT_FOUND" ? "目标不存在，请重新读取" : "操作未接受");
-      return false;
+      return "rejected";
     } finally {
       if (opts.busyKey) setBusyTarget(null);
     }
   }
+
+  const detailDraft = currentDraft();
+  const viewWid = detail?.work.wid ?? null;
+  const viewVid = detail?.current.vid ?? null;
+  const viewStep = detail ? detailDraft.step : null;
+  useEffect(() => {
+    viewStateRef.current = { wid: viewWid, vid: viewVid, step: viewStep };
+  }, [viewWid, viewVid, viewStep]);
 
   if (!researchEnabled) {
     return (
@@ -282,24 +393,102 @@ export function ResearchView({
       <PreferencesEditor
         preferences={preferences}
         writeEnabled={writeEnabled}
-        busy={pendingRecords.some((r) => r.command.target === "preferences" && r.phase !== "resolved")}
+        busy={registry.unresolved().some((r) => r.command.target === "preferences")}
         onBack={() => setScreen("list")}
         onSave={async (config, revision) => {
           const command = replacePreferencesCommand(config, revision);
-          return runCommand(command, {
+          const outcome = await runCommand(command, {
             draft: JSON.stringify(config),
             onSuccess: (receipt) => {
               setPreferences({ revision: receipt.revision, config });
               toast.success("下期偏好已保存 · 本期不改");
             },
           });
+          return outcome === "ok";
         }}
       />
     );
   }
 
-  const detailDraft = currentDraft();
-  const linkedObjects = detail ? (objects?.items ?? []).filter((o) => detail.links.some((l) => l.oid === o.oid)) : [];
+  const activeTempMode = detail
+    ? (tempMode && tempMode.wid === detail.work.wid && tempMode.vid === detail.current.vid
+        ? tempMode.mode
+        : query.mode && query.wid === detail.work.wid && query.vid === detail.current.vid
+          ? query.mode
+          : null)
+    : null;
+  const linkedObjects: ResearchObject[] = detail
+    ? detail.links.map((l) => ({ oid: l.oid, kind: l.kind, label: l.label, revision: l.revision }))
+    : [];
+  const detailConflict = conflict && detail && conflict.target === `work:${detail.work.wid}`
+    ? {
+        localText: detailDraft.text,
+        serverText: detail.reading.notes[detailDraft.step - 1]?.text ?? "",
+        onTakeServer: () => {
+          const serverText = detail.reading.notes[detailDraft.step - 1]?.text ?? "";
+          draftStore.put(detail.work.wid, detail.current.vid, detailDraft.step, serverText, serverText, detail.library.revision);
+          setConflict(null);
+        },
+        onRetry: () => {
+          const text = detailDraft.text;
+          const step = detailDraft.step;
+          const command = pauseCheckpoint(
+            detail.work.wid, detail.current.vid, step, text,
+            detail.reading.notes[step - 1]?.locator ?? "", detail.library.revision,
+          );
+          setConflict(null);
+          void runCommand(command, {
+            busyKey: detail.work.wid,
+            draft: text,
+            onSuccess: (receipt) => {
+              draftStore.replace(pruneSavedDrafts(
+                draftStore.snapshot(), detail.work.wid, detail.current.vid,
+                detail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text } : n)),
+              ));
+              detailState.setDetail({
+                ...detail,
+                library: { ...detail.library, revision: receipt.revision },
+                reading: {
+                  ...detail.reading,
+                  notes: detail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text } : n)),
+                },
+              });
+              detailState.refresh(null);
+              list.reload();
+              toast.success("已保存当前阶段");
+            },
+          });
+        },
+      }
+    : null;
+
+  function currentLocator(step: number): string {
+    return detail?.reading.notes[step - 1]?.locator ?? "";
+  }
+
+  function applySavedNote(
+    targetDetail: NonNullable<typeof detail>,
+    wid: string,
+    vid: string,
+    step: number,
+    submittedText: string,
+    revision: number,
+  ) {
+    const notes = targetDetail.reading.notes.map((n, i) => (i === step - 1 ? { ...n, text: submittedText } : n));
+    draftStore.replace(
+      pruneSavedDrafts(
+        draftStore.snapshot(), wid, vid,
+        notes,
+      ),
+    );
+    if (detailState.detail?.work.wid === wid && detailState.detail.current.vid === vid) {
+      detailState.setDetail({
+        ...targetDetail,
+        library: { ...targetDetail.library, revision },
+        reading: { ...targetDetail.reading, notes },
+      });
+    }
+  }
 
   return (
     <div>
@@ -309,7 +498,6 @@ export function ResearchView({
             type="button"
             onClick={() => {
               setScreen("preferences");
-              void loadPreferences();
             }}
             className="min-h-11 rounded-xl border border-[var(--farm-line)] bg-[var(--farm-paper)] px-3 text-sm text-[var(--farm-ink)]"
           >
@@ -328,25 +516,53 @@ export function ResearchView({
           draft={detailDraft}
           libraryRevision={detail?.library.revision ?? 0}
           linkedObjects={linkedObjects}
+          viewMode={activeTempMode}
+          conflict={detailConflict}
           onBack={backToList}
-          onRetry={() => detailState.refresh(null)}
+          onRetry={() => detailState.refresh(detailSnapshot)}
           onMode={(mode) => {
             if (!detail) return;
-            if (mode !== null && mode !== "deep" && shouldAskBeforeSwitch(
+            if (mode === "light" && shouldAskBeforeSwitch(
               { dirty: detailDraft.dirty, text: detailDraft.text },
               detail.reading.notes[detailDraft.step - 1]?.text ?? "",
             )) {
               const ok = window.confirm("当前有未保存的精读草稿，切换到轻读后仍会保留。继续？");
               if (!ok) return;
             }
+            // Temporary viewing mode writes nothing; only explicit remember persists.
+            setTempMode({ wid: detail.work.wid, vid: detail.current.vid, mode });
+            updateQuery({ mode });
+          }}
+          onRememberMode={() => {
+            if (!detail || !activeTempMode) return;
+            const mode = activeTempMode;
             const command = modeCommand(detail.work.wid, mode, detail.library.revision);
             void runCommand(command, {
               busyKey: detail.work.wid,
               onSuccess: (receipt) => {
-                detailState.setDetail(detail ? {
+                setTempMode(null);
+                updateQuery({ mode: null });
+                detailState.setDetail({
                   ...detail,
                   library: { ...detail.library, revision: receipt.revision, mode },
-                } : detail);
+                });
+                detailState.refresh(null);
+                list.reload();
+              },
+            });
+          }}
+          onResetMode={() => {
+            if (!detail) return;
+            const command = modeCommand(detail.work.wid, null, detail.library.revision);
+            void runCommand(command, {
+              busyKey: detail.work.wid,
+              onSuccess: (receipt) => {
+                setTempMode(null);
+                updateQuery({ mode: null });
+                detailState.setDetail({
+                  ...detail,
+                  library: { ...detail.library, revision: receipt.revision, mode: null },
+                });
                 detailState.refresh(null);
               },
             });
@@ -365,73 +581,101 @@ export function ResearchView({
             });
           }}
           onStep={(step) => chooseStep(step)}
-          onText={(text) => setDraftFor(detailDraft.step, text, true)}
+          onText={(text) => setDraftFor(detailDraft.step, text)}
           onSavePause={() => {
             if (!detail) return;
+            const wid = detail.work.wid;
+            const vid = detail.current.vid;
+            const step = detailDraft.step;
+            const submittedText = detailDraft.text;
             const command = pauseCheckpoint(
-              detail.work.wid, detail.current.vid, detailDraft.step, detailDraft.text, "", detail.library.revision,
+              wid, vid, step, submittedText, currentLocator(step), detail.library.revision,
             );
             setSavingLabel("正在保存…");
-            void runCommand(command, {
-              busyKey: detail.work.wid,
-              draft: detailDraft.text,
-              onSuccess: () => {
-                setDraftMap((current) => keepUnsentDrafts(
-                  current, detail.work.wid, detail.current.vid,
-                  [detailDraft, { step: draftMap[draftKey(detail.work.wid, detail.current.vid, detailDraft.step)]?.step ?? detailDraft.step, text: detailDraft.text }],
-                  new Set([detailDraft.step]),
-                ));
+            void (async () => {
+              try {
+                let outcome: CommandOutcome = "rejected";
+                outcome = await runCommand(command, {
+                  busyKey: wid,
+                  draft: submittedText,
+                  onSuccess: (receipt) => {
+                    applySavedNote(detail, wid, vid, step, submittedText, receipt.revision);
+                    detailState.refresh(null);
+                    list.reload();
+                    toast.success("已保存当前阶段");
+                  },
+                });
+                if (outcome !== "ok" && outcome !== "pending") setSavingLabel(null);
+              } finally {
                 setSavingLabel(null);
-                detailState.refresh(null);
-                list.reload();
-                toast.success("已保存当前阶段");
-              },
-            });
-            setTimeout(() => setSavingLabel(null), 1500);
+              }
+            })();
           }}
           onSaveAndContinue={() => {
             if (!detail) return;
             const wid = detail.work.wid;
             const vid = detail.current.vid;
             const step = detailDraft.step;
-            const first = pauseCheckpoint(wid, vid, step, detailDraft.text, "", detail.library.revision);
+            const submittedText = detailDraft.text;
+            const first = pauseCheckpoint(
+              wid, vid, step, submittedText, currentLocator(step), detail.library.revision,
+            );
             const start = async () => {
               setSavingLabel("正在保存记录…");
-              const ok = await runCommand(first, {
+              let firstOutcome: CommandOutcome = "rejected";
+              let confirmedRevision: number | null = null;
+              firstOutcome = await runCommand(first, {
                 busyKey: wid,
-                draft: detailDraft.text,
+                draft: submittedText,
                 onSuccess: (receipt) => {
-                  setDraftMap((current) => keepUnsentDrafts(
-                    current, wid, vid, [{ step, text: detailDraft.text }], new Set([step]),
-                  ));
-                  detailState.setDetail(detail ? {
-                    ...detail,
-                    library: { ...detail.library, revision: receipt.revision },
-                    reading: {
-                      ...detail.reading,
-                      stage: step,
-                      notes: detail.reading.notes.map((n, i) => (i === step - 1 ? { text: detailDraft.text, locator: "" } : n)),
-                    },
-                  } : detail);
+                  confirmedRevision = receipt.revision;
+                  applySavedNote(detail, wid, vid, step, submittedText, receipt.revision);
                 },
               });
-              if (!ok) {
+              if (firstOutcome === "pending") {
                 setSavingLabel(null);
                 return;
               }
-              const second = stageCommand(wid, vid, Math.min(6, step + 1), first.operationId === first.operationId ? detail.library.revision + 1 : detail.library.revision + 1);
+              if (firstOutcome !== "ok") {
+                setSavingLabel(null);
+                return;
+              }
+              const current = viewStateRef.current;
+              if (current.wid !== wid || current.vid !== vid || current.step !== step) {
+                setSavingLabel(null);
+                detailState.refresh(null);
+                list.reload();
+                toast.info("记录已保存；页面已切换，书签未移动");
+                return;
+              }
+              if (confirmedRevision === null) {
+                setSavingLabel(null);
+                return;
+              }
+              const nextStep = Math.min(6, step + 1);
+              const second = stageCommand(wid, vid, nextStep, confirmedRevision);
               setSavingLabel("正在移动书签…");
               const moved = await runCommand(second, {
                 busyKey: wid,
-                onSuccess: () => {
-                  chooseStep(Math.min(6, step + 1));
+                onSuccess: (receipt) => {
+                  if (viewStateRef.current.wid === wid && viewStateRef.current.vid === vid) {
+                    draftStore.replace({
+                      ...draftStore.snapshot(),
+                      [draftKey(wid, vid, 0)]: { step: nextStep, text: "", dirty: false, originalText: "", baseRevision: receipt.revision },
+                    });
+                  }
                   detailState.refresh(null);
                   list.reload();
                   toast.success("已保存并移动到下一阶段");
                 },
               });
-              if (!moved) {
-                toast.info("记录已存，书签未移动；可在上方核对第二条命令");
+              if (moved !== "ok") {
+                const message = moved === "pending"
+                  ? "记录已存，书签移动结果待确认；可在上方核对第二条命令"
+                  : "记录已存，书签未移动";
+                toast.info(message);
+                detailState.refresh(null);
+                list.reload();
               }
               setSavingLabel(null);
             };
@@ -470,7 +714,13 @@ export function ResearchView({
             });
           }}
           onPreview={() => setPreviewOpen(true)}
-          onOpenVersion={(vid) => { if (detail) updateQuery({ wid: detail.work.wid, vid, iid: null }); }}
+          onOpenVersion={(vid) => {
+            if (detail) {
+              setTempMode(null);
+              setConflict(null);
+              updateQuery({ wid: detail.work.wid, vid, iid: null, mode: null });
+            }
+          }}
           onLink={() => setLinkOpen(true)}
           onUnlink={(oid) => {
             if (!detail) return;
@@ -492,9 +742,36 @@ export function ResearchView({
           error={list.error}
           stale={list.stale}
           refreshing={list.refreshing}
-          writeEnabled={writeEnabled}
+          writeEnabled={writeEnabled && !list.stale}
           busyTarget={busyTarget}
-          onView={(view) => updateQuery({ view, oid: null })}
+          linkedOid={query.oid}
+          linkedPickOpen={linkedPickOpen}
+          linkedObjects={objects?.items ?? []}
+          objectsLoading={objectsLoading}
+          objectsError={objectsError}
+          onRetryObjects={() => void loadObjects()}
+          onChooseLinkedOpen={() => {
+            setLinkedPickOpen(true);
+            void loadObjects();
+          }}
+          onChooseLinked={(oid) => {
+            setLinkedPickOpen(false);
+            updateQuery({ view: "linked", oid });
+          }}
+          onCancelLinkedPick={() => setLinkedPickOpen(false)}
+          onView={(view) => {
+            if (view === "linked") {
+              if (query.oid) {
+                updateQuery({ view });
+              } else {
+                setLinkedPickOpen(true);
+                void loadObjects();
+              }
+              return;
+            }
+            setLinkedPickOpen(false);
+            updateQuery({ view, oid: null });
+          }}
           onOpen={openWork}
           onLoadMore={list.loadMore}
           onRetry={list.reload}
@@ -529,6 +806,8 @@ export function ResearchView({
         linked={detail?.links.map((l) => l.oid) ?? []}
         writeEnabled={writeEnabled}
         busy={Boolean(busyTarget)}
+        error={objectsError}
+        onRetry={() => void loadObjects()}
         onClose={() => setLinkOpen(false)}
         onLinkExisting={(oid) => {
           if (!detail) return;
@@ -550,8 +829,8 @@ export function ResearchView({
           const link = (revision: number) => linkCommand(detail.work.wid, detail.current.vid, oid, true, revision);
           void (async () => {
             const created = await runCommand(create, { busyKey: "object" });
-            if (!created) return;
-            const current = registry.snapshot().find((r) => r.operationId === create.operationId);
+            if (created !== "ok") return;
+            void loadObjects();
             const targetRev = detail.library.revision;
             const linked = await runCommand(link(targetRev), {
               busyKey: detail.work.wid,
@@ -562,8 +841,10 @@ export function ResearchView({
                 toast.success("已关联");
               },
             });
-            if (!linked && current?.phase !== "resolved") {
-              toast.info("对象已创建，但关联尚未确认；可重试关联，不会重复创建对象");
+            if (linked !== "ok") {
+              toast.info("对象已创建，但关联尚未确认；可在已有列表点击关联重试，不会重复创建对象");
+              setLinkOpen(true);
+              void loadObjects();
             }
           })();
         }}
@@ -572,9 +853,10 @@ export function ResearchView({
         open={previewOpen}
         preview={detail ? previewReading(
           detail,
-          { vid: detail.current.vid, mode: detailDraft.dirty ? "deep" : "light", step: detailDraft.step, text: detailDraft.text, dirty: detailDraft.dirty },
+          { vid: detail.current.vid, mode: activeTempMode ?? (detailDraft.dirty ? "deep" : "light"), step: detailDraft.step, text: detailDraft.text, dirty: detailDraft.dirty },
           detail.reading,
           objects?.items ?? [],
+          drafts,
         ) : null}
         onClose={() => setPreviewOpen(false)}
       />

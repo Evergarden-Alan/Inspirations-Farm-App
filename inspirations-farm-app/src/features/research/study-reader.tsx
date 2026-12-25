@@ -108,7 +108,7 @@ export function StudyReader({
               onCompositionStart={() => undefined}
             />
           </label>
-          {draft.text !== savedNote && draft.text.trim() !== "" && (
+          {draft.text !== savedNote && (
             <p className="text-xs text-[var(--farm-warning)]">有未保存草稿（仅保留在当前会话，不会自动保存或丢失）。</p>
           )}
           {savingLabel && <p className="text-xs text-[var(--farm-info)]" role="status">{savingLabel}</p>}
