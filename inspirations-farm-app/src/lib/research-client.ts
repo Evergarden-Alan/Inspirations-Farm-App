@@ -1,0 +1,185 @@
+import {
+  validateResearchCommand,
+  validateResearchDetail,
+  validateResearchObjects,
+  validateResearchPage,
+  validateResearchPreferences,
+  validateResearchReceipt,
+  type ResearchCommand,
+  type ResearchDetail,
+  type ResearchObjects,
+  type ResearchPage,
+  type ResearchPreferences,
+  type ResearchReceipt,
+} from "./research-contract";
+
+const MAX_BYTES = 524288;
+
+export class ResearchRequestError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code = "RESEARCH_UNAVAILABLE") {
+    super(code);
+    this.name = "ResearchRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type FetchOptions = {
+  request: (url: string, init?: RequestInit) => Promise<Response>;
+  signal: AbortSignal;
+  budgetMs?: number;
+};
+
+async function readBounded(response: Response, signal: AbortSignal, budgetMs: number): Promise<unknown> {
+  if (!response.body) throw new ResearchRequestError(response.status, "RESEARCH_UNAVAILABLE");
+  if (signal.aborted) {
+    void response.body.cancel().catch(() => {});
+    throw new ResearchRequestError(0, "RESEARCH_UNAVAILABLE");
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+  const onAbort = () => controller.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const reader = response.body.getReader();
+  const cancelled = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => {
+      void reader.cancel().catch(() => {});
+      reject(new ResearchRequestError(0, "RESEARCH_UNAVAILABLE"));
+    }, { once: true });
+  });
+  const work = async () => {
+    const bytes = new Uint8Array(MAX_BYTES);
+    let size = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (size + value.length > bytes.length) throw new ResearchRequestError(0, "RESEARCH_UNAVAILABLE");
+        bytes.set(value, size);
+        size += value.length;
+      }
+      if (signal.aborted || controller.signal.aborted) throw new ResearchRequestError(0, "RESEARCH_UNAVAILABLE");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+      return JSON.parse(text) as unknown;
+    } catch (error) {
+      if (error instanceof ResearchRequestError) throw error;
+      throw new ResearchRequestError(0, "RESEARCH_UNAVAILABLE");
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // reader may already be released after cancel
+      }
+    }
+  };
+  try {
+    return await Promise.race([work(), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function statusError(response: Response): ResearchRequestError {
+  if (response.status === 404) return new ResearchRequestError(404, "NOT_FOUND");
+  if (response.status === 409) return new ResearchRequestError(409, "CONFLICT");
+  if (response.status === 400) return new ResearchRequestError(400, "INVALID_INPUT");
+  return new ResearchRequestError(response.status, "RESEARCH_UNAVAILABLE");
+}
+
+async function requestWithBudget(opts: FetchOptions, url: string, init: RequestInit, budgetMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const timer = setTimeout(stop, budgetMs);
+  const onAbort = () => stop();
+  opts.signal.addEventListener("abort", onAbort, { once: true });
+  const aborted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new ResearchRequestError(0, "RESEARCH_UNAVAILABLE")), { once: true });
+  });
+  try {
+    if (opts.signal.aborted) throw new ResearchRequestError(0, "RESEARCH_UNAVAILABLE");
+    return await Promise.race([
+      opts.request(url, { ...init, signal: controller.signal, cache: "no-store" }),
+      aborted,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    opts.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function readValidated<T>(response: Response, opts: FetchOptions, validate: (x: unknown) => T, budget: number): Promise<T> {
+  if (response.status !== 200) {
+    void response.body?.cancel().catch(() => {});
+    throw statusError(response);
+  }
+  const raw = await readBounded(response, opts.signal, budget);
+  try {
+    return validate(raw);
+  } catch {
+    throw new ResearchRequestError(500, "RESEARCH_UNAVAILABLE");
+  }
+}
+
+export async function readResearchPage(url: string, opts: FetchOptions): Promise<ResearchPage> {
+  const budget = Math.min(1500, opts.budgetMs ?? 1500);
+  const res = await requestWithBudget(opts, url, {}, budget);
+  return readValidated(res, opts, validateResearchPage, budget);
+}
+
+export async function readResearchDetail(url: string, opts: FetchOptions): Promise<ResearchDetail> {
+  const budget = Math.min(1500, opts.budgetMs ?? 1500);
+  const res = await requestWithBudget(opts, url, {}, budget);
+  return readValidated(res, opts, validateResearchDetail, budget);
+}
+
+export async function readResearchPreferences(url: string, opts: FetchOptions): Promise<ResearchPreferences> {
+  const budget = Math.min(1500, opts.budgetMs ?? 1500);
+  const res = await requestWithBudget(opts, url, {}, budget);
+  return readValidated(res, opts, validateResearchPreferences, budget);
+}
+
+export async function readResearchObjects(url: string, opts: FetchOptions): Promise<ResearchObjects> {
+  const budget = Math.min(1500, opts.budgetMs ?? 1500);
+  const res = await requestWithBudget(opts, url, {}, budget);
+  return readValidated(res, opts, validateResearchObjects, budget);
+}
+
+export async function readResearchReceipt(url: string, opts: FetchOptions): Promise<ResearchReceipt> {
+  const budget = Math.min(1500, opts.budgetMs ?? 1500);
+  const res = await requestWithBudget(opts, url, {}, budget);
+  return readValidated(res, opts, validateResearchReceipt, budget);
+}
+
+export async function postResearchCommand(
+  url: string,
+  body: ResearchCommand,
+  opts: FetchOptions & { budgetMs?: number },
+): Promise<{ status: number; receipt?: ResearchReceipt; code?: string }> {
+  const validated = validateResearchCommand(body);
+  const budget = Math.min(3000, opts.budgetMs ?? 3000);
+  const deadline = performance.now() + budget;
+  const res = await requestWithBudget(
+    opts,
+    url,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(validated) },
+    budget,
+  );
+  if (res.status === 200) {
+    const raw = await readBounded(res, opts.signal, Math.max(1, budget - Math.max(0, performance.now() - (deadline - budget))));
+    return { status: 200, receipt: validateResearchReceipt(raw) };
+  }
+  let raw: unknown = {};
+  try {
+    raw = await readBounded(res, opts.signal, Math.max(1, budget - Math.max(0, performance.now() - (deadline - budget))));
+  } catch {
+    raw = {};
+  }
+  if (res.status === 400 || res.status === 404 || res.status === 409) {
+    const code = (raw as { code?: unknown } | null)?.code;
+    return { status: res.status, code: typeof code === "string" ? code : "CONFLICT" };
+  }
+  throw new ResearchRequestError(res.status, "RESEARCH_UNAVAILABLE");
+}
