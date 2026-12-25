@@ -6,13 +6,16 @@ import json
 
 from farm_core.store import connect
 from farm_core.unit_of_work import write
-from .evidence import classify, eligible, match
+from .evidence import classify, eligible, match, validate_blocks, ORIGINS
+from .policy import DEFAULT_CONFIG, choose_mode
+from .projection import TRUSTED_SOURCES
 from .rank import blend, sort_key
-from .repository import _current_version, verified_notifications
+from .repository import _current_version, _edition_rank, verified_notifications
 
 TZ = timezone(timedelta(hours=8))
 REASON_QUEUES = ('direct', 'bridge', 'explore')
 DEFAULT_PREFS = {'interests': [], 'mix': [0, 0, 100], 'limit': 10}
+GUIDE_KEYS = {'matches', 'modeReason', 'blocks', 'origin'}
 
 
 def _canonical(value):
@@ -25,65 +28,54 @@ def _day_of(now):
     return now.astimezone(TZ).date().isoformat()
 
 
-def _load_snapshot(root):
-    with closing(connect(root)) as db:
-        db.execute('BEGIN')
-        try:
-            pref_row = db.execute('SELECT rev,config_json FROM rs_pref ORDER BY rev DESC LIMIT 1').fetchone()
-            if pref_row:
-                pref_rev = pref_row[0]
-                prefs = json.loads(pref_row[1])
-            else:
-                pref_rev = None
-                prefs = DEFAULT_PREFS
-            runs = db.execute(
-                'SELECT rid,source,status FROM rs_run ORDER BY ended, rid').fetchall()
-            max_run = runs[-1][0] if runs else None
-            receipts = db.execute('SELECT coalesce(max(seq),0) FROM rs_receipt').fetchone()[0]
-            works = []
-            for wid, kind in db.execute('SELECT wid,kind FROM rs_work ORDER BY wid').fetchall():
-                current = _current_version(db, wid)
-                if current is None:
-                    continue
-                chosen = current
-                # A work may have a citation-only published version and an abstract preprint.
-                # The brief card uses the best active eligible version while keeping its edition.
-                def _level_ok(row):
-                    return row[3] == 'full' or (row[3] == 'abstract' and bool((json.loads(row[5]) or {}).get('abstract')))
-                if not _level_ok(current):
-                    rows = db.execute('''SELECT vid,edition,revision,level,status,payload_json,digest
-                        FROM rs_version WHERE wid=? AND status='active' ''', (wid,)).fetchall()
-                    eligible_rows = [r for r in rows if _level_ok(r)]
-                    if eligible_rows:
-                        eligible_rows.sort(key=lambda r: ({'full': 0, 'abstract': 1, 'citation': 2}[r[3]], -r[2], r[0]))
-                        chosen = eligible_rows[0]
-                vid, edition, revision, level, status, payload_json, digest = chosen
-                payload = json.loads(payload_json)
-                works.append({
-                    'wid': wid, 'vid': vid, 'kind': kind, 'edition': edition,
-                    'revision': revision, 'level': level, 'status': status,
-                    'payload': payload, 'digest': digest,
-                })
-        finally:
-            db.execute('ROLLBACK')
-    return {
-        'pref_rev': pref_rev, 'prefs': prefs, 'runs': [{'rid': r[0], 'source': r[1], 'status': r[2]} for r in runs],
-        'max_run': max_run, 'receipt_seq': receipts, 'works': works,
-    }
+def _parse_utc(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
 
 
-def _notice_map(root):
-    with closing(connect(root)) as db:
-        db.execute('BEGIN')
+def _day_runs(db, day):
+    runs = []
+    for rid, source, status, digest, ended in db.execute(
+            'SELECT rid,source,status,digest,ended FROM rs_run ORDER BY rid').fetchall():
+        stamp = _parse_utc(ended)
+        if stamp is None:
+            continue
+        if stamp.astimezone(TZ).date().isoformat() == day:
+            runs.append({'rid': rid, 'source': source, 'status': status, 'digest': digest, 'ended': ended})
+    return runs
+
+
+def _load_prefs(db, pref_rev=None):
+    if pref_rev is None:
+        row = db.execute('SELECT rev,config_json FROM rs_pref ORDER BY rev DESC LIMIT 1').fetchone()
+    else:
+        row = db.execute('SELECT rev,config_json FROM rs_pref WHERE rev=?', (pref_rev,)).fetchone()
+    if row:
+        return row[0], json.loads(row[1])
+    return None, DEFAULT_PREFS
+
+
+def _load_internal(db):
+    out = {}
+    for (report_json,) in db.execute('SELECT report_json FROM rs_run ORDER BY ended,rid'):
         try:
-            wid_to_notices = {}
-            for wid, in db.execute('SELECT wid FROM rs_work').fetchall():
-                notes = verified_notifications(root, wid) if False else []
-            rows = db.execute('''SELECT dv.wid, sv.edition, r.basis FROM rs_relation r
-                JOIN rs_version sv ON sv.vid=r.src JOIN rs_version dv ON dv.vid=r.dst
-                WHERE r.kind='corrects' ORDER BY dv.wid, r.basis''').fetchall()
-        finally:
-            db.execute('ROLLBACK')
+            report = json.loads(report_json)
+        except (TypeError, ValueError):
+            continue
+        internal = report.get('internal') if isinstance(report, dict) else None
+        if isinstance(internal, dict):
+            for edition, meta in internal.items():
+                if isinstance(meta, dict):
+                    out.setdefault(edition, {}).update(meta)
+    return out
+
+
+def _notice_rows(db):
+    rows = db.execute('''SELECT dv.wid, sv.edition, r.basis FROM rs_relation r
+        JOIN rs_version sv ON sv.vid=r.src JOIN rs_version dv ON dv.vid=r.dst
+        WHERE r.kind='corrects' ORDER BY dv.wid, r.basis, sv.edition''').fetchall()
     out = {}
     seen = set()
     for wid, edition, basis in rows:
@@ -96,35 +88,233 @@ def _notice_map(root):
     return out
 
 
-def _mode_for(kind, record, direct_hits, interests):
-    if kind == 'news' or record['type'] == 'news':
-        return 'news', None, None
-    from .projection import project_candidate
-    override_row = None
-    winner = None
-    # Reuse policy.choose_mode with validated interest tuples.
-    from .policy import choose_mode
-    direct_items = [item for item in interests if item['id'] in direct_hits]
-    mode, winner = choose_mode('paper', None, direct_items)
-    return mode, winner, None
+def _fold_map(db):
+    """Verified reports edges: news work -> target work, only when target exists."""
+    out = {}
+    rows = db.execute('''SELECT sv.wid, dv.wid FROM rs_relation r
+        JOIN rs_version sv ON sv.vid=r.src JOIN rs_version dv ON dv.vid=r.dst
+        WHERE r.kind='reports' ORDER BY sv.wid, dv.wid''').fetchall()
+    for news_wid, target_wid in rows:
+        if news_wid != target_wid:
+            out.setdefault(news_wid, target_wid)
+    return out
 
 
-def _why(record, direct_hits, interests, winner, mode):
+def _library_modes(db):
+    return {wid: mode for wid, mode in db.execute(
+        'SELECT wid,mode FROM rs_library WHERE mode IS NOT NULL ORDER BY wid')}
+
+
+def _level_ok(row):
+    """Return whether a version row (vid,wid,edition,revision,level,status,payload_json,digest) can be displayed."""
+    _vid, _wid, _edition, _revision, level, _status, payload_json, _digest = row
+    if level == 'full':
+        return True
+    payload = json.loads(payload_json) or {}
+    if level == 'abstract':
+        abstract = payload.get('abstract')
+        return isinstance(abstract, str) and bool(abstract.strip())
+    if level == 'citation':
+        return payload.get('type') == 'news'
+    return False
+
+
+def _version_rank(row):
+    vid, _wid, edition, revision, level, status, _payload_json, _digest = row
+    status_rank = {'active': 0, 'check': 1, 'withdrawn': 2}.get(status, 3)
+    base, version = _edition_rank(edition)
+    level_rank = {'full': 0, 'abstract': 1, 'citation': 2}.get(level, 3)
+    return (status_rank, level_rank, -base, -version, -revision, vid)
+
+
+def _why(record, direct_hits, interests, winner, mode, level):
     labels = []
     for item in sorted(interests, key=lambda i: i['id']):
         if item['id'] in direct_hits:
-            labels.append({'id': item['id'], 'label': item['label'], 'priority': item['priority'], 'paused': item['paused']})
+            labels.append({'id': item['id'], 'label': item['label'],
+                           'priority': item['priority'], 'paused': item['paused']})
     return {
-        'source': record['payload'].get('source'),
-        'type': record['payload'].get('type'),
-        'matched': labels,
-        'winner': winner,
-        'mode': mode,
-        'published': record['payload'].get('published'),
-        'updated': record['payload'].get('updated'),
-        'url': record['payload'].get('url'),
-        'level': record['level'],
+        'source': record.get('source'), 'type': record.get('type'),
+        'matched': labels, 'winner': winner, 'mode': mode,
+        'published': record.get('published'), 'updated': record.get('updated'),
+        'url': record.get('url'), 'level': level,
     }
+
+
+def _default_guide(card):
+    return {
+        'matches': [dict(m) for m in (card.get('matched') or [])],
+        'modeReason': card.get('reason'),
+        'blocks': [],
+        'origin': 'rule',
+    }
+
+
+def _select(db, day, prefs):
+    """The single deterministic selection used by both build and publish checks."""
+    if not isinstance(prefs, dict):
+        prefs = DEFAULT_PREFS
+    interests = [dict(i) for i in prefs.get('interests', [])]
+    mix = prefs.get('mix', [0, 0, 100])
+    limit = prefs.get('limit', 10)
+    runs = _day_runs(db, day)
+    run_ids = [run['rid'] for run in runs]
+    if not runs:
+        status = 'failed'
+    elif all(run['status'] == 'failed' for run in runs):
+        status = 'failed'
+    elif any(run['status'] != 'ok' for run in runs):
+        status = 'partial'
+    else:
+        status = 'ok'
+    published_vids = {row[0] for row in db.execute('SELECT vid FROM rs_card')}
+    candidates = {}
+    if run_ids:
+        marks = ','.join('?' for _ in run_ids)
+        rows = db.execute(
+            f'SELECT v.vid,v.wid,v.edition,v.revision,v.level,v.status,v.payload_json,v.digest '
+            f'FROM rs_version v JOIN rs_seen s ON s.vid=v.vid WHERE s.rid IN ({marks}) '
+            f'ORDER BY v.wid, v.vid', run_ids).fetchall()
+        for row in rows:
+            vid, wid = row[0], row[1]
+            if vid in published_vids:
+                continue
+            if not _level_ok(row):
+                continue
+            group = candidates.setdefault(wid, {})
+            if vid not in group or _version_rank(row) < _version_rank(group[vid]):
+                group[vid] = row
+    notices = _notice_rows(db)
+    folds = _fold_map(db)
+    library = _library_modes(db)
+    internal = _load_internal(db)
+    queues = {reason: [] for reason in REASON_QUEUES}
+    records = {}
+    warnings = []
+    auxiliary = {}
+    seen_warning = set()
+    for wid in sorted(candidates):
+        group = candidates[wid]
+        chosen = min(group.values(), key=_version_rank)
+        vid, _wid, edition, revision, level, status_row, payload_json, digest = chosen
+        payload = json.loads(payload_json) or {}
+        work_notices = notices.get(wid, [])
+        if work_notices and wid not in seen_warning:
+            warnings.append({'wid': wid, 'notices': work_notices})
+            seen_warning.add(wid)
+        status_value = status_row
+        if any(n['kind'] == 'retraction' for n in work_notices):
+            status_value = 'withdrawn'
+        meta = internal.get(edition) or {}
+        bridge_bases = meta.get('bridgeBasis') if isinstance(meta.get('bridgeBasis'), (list, tuple)) else []
+        bridge_bases = [b for b in bridge_bases if isinstance(b, str) and b.strip()]
+        record = {
+            'wid': wid, 'vid': vid, 'edition': edition, 'revision': revision,
+            'level': level, 'status': status_value, 'type': payload.get('type'),
+            'title': payload.get('title'), 'abstract': payload.get('abstract'),
+            'published': payload.get('published'), 'updated': payload.get('updated'),
+            'url': payload.get('url'), 'source': payload.get('source'),
+            'authors': payload.get('authors') or [],
+            'rights': payload.get('rights') or {},
+            'locations': payload.get('locations') or [],
+            'language': payload.get('language'),
+            'trusted_source': payload.get('source') in TRUSTED_SOURCES,
+            'method': bool(meta.get('method')),
+            'relevance': 0, 'payload': payload,
+        }
+        if not eligible(record, for_brief=True):
+            continue
+        if wid in folds and folds[wid] != wid:
+            target = folds[wid]
+            auxiliary.setdefault(target, []).append({
+                'wid': wid, 'vid': vid, 'title': payload.get('title'),
+                'source': payload.get('source'), 'url': payload.get('url'),
+                'published': payload.get('published'),
+            })
+            continue
+        hits = match(record, interests)
+        verdict = classify(record, hits, bridge_bases)
+        if verdict['explore']:
+            reason_ids = ['explore']
+        else:
+            reason_ids = list(verdict['reasons'])
+        record['match'] = {
+            'direct': verdict['direct'], 'bridge': verdict['bridge'],
+            'explore': verdict['explore'], 'interestIds': hits,
+            'reasonIds': reason_ids,
+        }
+        direct_items = [item for item in interests if item['id'] in hits]
+        override = library.get(wid)
+        kind = 'news' if (record.get('type') == 'news' or record.get('source') == 'mit-news') else 'paper'
+        mode, winner = choose_mode(kind, override, direct_items)
+        record['reason_hits'] = hits
+        record['verdict'] = {
+            'direct': 'direct' in reason_ids, 'bridge': 'bridge' in reason_ids,
+            'explore': 'explore' in reason_ids, 'reasons': reason_ids,
+        }
+        record['mode'] = mode
+        record['winner'] = winner
+        record['why'] = _why(record, hits, interests, winner, mode, level)
+        records[wid] = record
+        for reason in REASON_QUEUES:
+            if record['verdict'][reason]:
+                queues[reason].append(wid)
+    for reason in REASON_QUEUES:
+        queues[reason].sort(key=lambda wid: sort_key(records[wid]))
+    # A blended selection never relabels an item into another reason queue: a
+    # direct/bridge item is only eligible for its own reasons, so explore must
+    # not backfill it.  When explore is queued alongside direct/bridge, keep
+    # explore to items without direct/bridge reasons.
+    has_other = {wid for r in ('direct', 'bridge') for wid in queues[r]}
+    effective_queues = [queues['direct'], queues['bridge'],
+                        [wid for wid in queues['explore'] if wid not in has_other]]
+    chosen = blend(effective_queues, mix, limit)
+    cards = []
+    for pos, (wid, queue_index) in enumerate(chosen):
+        rec = records[wid]
+        reason = REASON_QUEUES[queue_index]
+        card = {
+            'wid': wid, 'vid': rec['vid'], 'pos': pos, 'reason': reason,
+            'mode': rec['mode'], 'title': rec['title'], 'source': rec['source'],
+            'level': rec['level'], 'status': rec['status'], 'edition': rec['edition'],
+            'why': rec['why'], 'match': rec['match'], 'matched': rec['why']['matched'],
+            'auxiliary': sorted(auxiliary.get(wid, []), key=lambda a: a['wid']),
+        }
+        card['guide'] = _default_guide(card)
+        cards.append(card)
+    counts = {
+        'cards': len(cards),
+        'news': sum(1 for c in cards if c['mode'] == 'news'),
+        'papers': sum(1 for c in cards if c['mode'] != 'news'),
+    }
+    preview = [{'wid': c['wid'], 'mode': c['mode'], 'reason': c['reason'],
+                'level': c['level'], 'title': c['title']} for c in cards]
+    digest = hashlib.sha256(_canonical([
+        {'wid': c['wid'], 'vid': c['vid'], 'reason': c['reason'], 'mode': c['mode']}
+        for c in cards]).encode('utf-8')).hexdigest()
+    sources = [{'rid': r['rid'], 'source': r['source'], 'status': r['status']} for r in runs]
+    return {
+        'day': day, 'runs': runs, 'runIds': run_ids, 'status': status,
+        'sources': sources, 'cards': cards, 'counts': counts, 'preview': preview,
+        'selectionDigest': digest, 'warnings': warnings,
+    }
+
+
+def _fingerprint(db, day, pref_rev, prefs):
+    source = {
+        'day': day, 'pref_rev': pref_rev, 'prefs': prefs,
+        'runs': [[r['rid'], r['source'], r['status'], r['digest'], r['ended']] for r in _day_runs(db, day)],
+        'versions': [list(row) for row in db.execute(
+            'SELECT vid,wid,edition,revision,level,status,digest FROM rs_version ORDER BY vid')],
+        'published': [list(row) for row in db.execute(
+            'SELECT iid,wid,vid FROM rs_card ORDER BY iid,pos')],
+        'library': [list(row) for row in db.execute(
+            'SELECT wid,rev,saved,later,mode FROM rs_library ORDER BY wid')],
+        'relations': [list(row) for row in db.execute(
+            'SELECT src,dst,kind,basis FROM rs_relation ORDER BY src,dst,kind')],
+        'receipt_seq': db.execute('SELECT coalesce(max(seq),0) FROM rs_receipt').fetchone()[0],
+    }
+    return hashlib.sha256(_canonical(source).encode('utf-8')).hexdigest()
 
 
 def build_issue(root, now, iid):
@@ -132,123 +322,55 @@ def build_issue(root, now, iid):
     if not isinstance(iid, str) or not iid:
         raise ValueError('invalid_issue')
     day = _day_of(now)
-    snapshot = _load_snapshot(root)
-    notices = _notice_map(root)
-    prefs = snapshot['prefs']
-    interests = [dict(i) for i in prefs.get('interests', [])]
-    mix = prefs.get('mix', [0, 0, 100])
-    limit = prefs.get('limit', 10)
-    queues = {reason: [] for reason in REASON_QUEUES}
-    records = {}
-    warnings = []
-    for work in sorted(snapshot['works'], key=lambda w: w['wid']):
-        work_notices = notices.get(work['wid'], [])
-        notice_set = {n['kind'] for n in work_notices}
-        # Versions of the same work are one paper; a verified retraction or
-        # correction on any current version marks the work and blocks promotion.
-        if 'retraction' in notice_set:
-            work['status'] = 'withdrawn'
-        record = {
-            'wid': work['wid'], 'vid': work['vid'], 'edition': work['edition'],
-            'summary': work['summary'] if 'summary' in work else work.get('summary'),
-            'level': work['level'], 'status': work['status'],
-            'type': work['payload'].get('type'),
-            'title': work['payload'].get('title'),
-            'abstract': work['payload'].get('abstract'),
-            'published': work['payload'].get('published'),
-            'updated': work['payload'].get('updated'),
-            'url': work['payload'].get('url'),
-            'source': work['payload'].get('source'),
-            'authors': work['payload'].get('authors') or [],
-            'rights': work['payload'].get('rights') or {},
-            'locations': work['payload'].get('locations') or [],
-            'language': work['payload'].get('language'),
-            'trusted_source': True, 'method': bool(work['payload'].get('metadata', {}).get('method')),
-            'relevance': 0,
-            'payload': work['payload'],
-        }
-        if work_notices:
-            warnings.append({'wid': work['wid'], 'notices': work_notices})
-        record['status'] = work['status']
-        if not eligible(record, for_brief=True):
-            continue
-        hits = match(record, interests)
-        verdict = classify(record, hits, [])
-        match_info = {
-            'direct': verdict['direct'], 'bridge': verdict['bridge'], 'explore': verdict['explore'],
-            'interestIds': hits, 'reasonIds': list(verdict['reasons']),
-        }
-        if verdict['explore']:
-            reason_ids = ['explore']
-        else:
-            reason_ids = list(verdict['reasons'])
-        verdict = {'direct': 'direct' in reason_ids, 'bridge': 'bridge' in reason_ids,
-                   'explore': 'explore' in reason_ids, 'reasons': reason_ids}
-        record['match'] = match_info
-        mode, winner, _ = _mode_for(work['kind'], record, hits, interests)
-        record['reason_hits'] = hits
-        record['verdict'] = verdict
-        record['mode'] = mode
-        record['winner'] = winner
-        if mode == 'news':
-            record['why'] = _why(record, hits, interests, winner, mode)
-        else:
-            record['why'] = _why(record, hits, interests, winner, mode)
-        records[work['wid']] = record
-        for reason in REASON_QUEUES:
-            if verdict[reason]:
-                queues[reason].append(work['wid'])
-    for reason in REASON_QUEUES:
-        queues[reason].sort(key=lambda wid: sort_key(records[wid]))
-    chosen = blend([queues[r] for r in REASON_QUEUES], mix, limit)
-    cards = []
-    for pos, (wid, queue_index) in enumerate(chosen):
-        rec = records[wid]
-        reason = REASON_QUEUES[queue_index]
-        cards.append({
-            'wid': wid, 'vid': rec['vid'], 'pos': pos, 'reason': reason,
-            'mode': rec['mode'], 'title': rec['title'], 'source': rec['source'],
-            'level': rec['level'], 'status': rec['status'], 'edition': rec['edition'],
-            'why': rec['why'],
-            'match': rec['match'],
-            'matched': rec['why']['matched'],
-        })
-    counts = {'cards': len(cards), 'news': sum(1 for c in cards if c['mode'] == 'news'),
-              'papers': sum(1 for c in cards if c['mode'] != 'news')}
+    with closing(connect(root)) as db:
+        db.execute('BEGIN')
+        try:
+            pref_rev, prefs = _load_prefs(db)
+            selected = _select(db, day, prefs)
+            snapshot = _fingerprint(db, day, pref_rev, prefs)
+        finally:
+            db.execute('ROLLBACK')
     manifest = {
         'ruleVersion': 'research-brief-v1',
-        'preview': [{'wid': c['wid'], 'mode': c['mode'], 'reason': c['reason'], 'level': c['level'], 'title': c['title']}
-                    for c in cards],
-        'runIds': [run['rid'] for run in snapshot['runs']],
-        'status': 'ok' if snapshot['runs'] and all(run['status'] == 'ok' for run in snapshot['runs'])
-                  else ('failed' if not snapshot['runs'] or all(run['status'] == 'failed' for run in snapshot['runs']) else 'partial'),
-        'counts': counts,
-        'selectionDigest': hashlib.sha256(_canonical([
-            {'wid': c['wid'], 'vid': c['vid'], 'reason': c['reason'], 'mode': c['mode']}
-            for c in cards]).encode('utf-8')).hexdigest(),
-        'prefRev': snapshot['pref_rev'],
-        'snapshot': _snapshot_fingerprint(snapshot),
-        'warnings': warnings,
+        'preview': selected['preview'],
+        'runIds': selected['runIds'],
+        'sources': selected['sources'],
+        'status': selected['status'],
+        'counts': selected['counts'],
+        'selectionDigest': selected['selectionDigest'],
+        'prefRev': pref_rev,
+        'snapshot': snapshot,
+        'warnings': selected['warnings'],
     }
+    cards = selected['cards']
     return {
-        'iid': iid, 'day': day, 'prefRev': snapshot['pref_rev'],
-        'cards': cards, 'manifest': manifest, 'snapshot': _snapshot_fingerprint(snapshot),
+        'iid': iid, 'day': day, 'prefRev': pref_rev, 'cards': cards,
+        'manifest': manifest, 'snapshot': snapshot,
         '_card_signatures': [(c['wid'], c['vid'], c['reason'], c['mode'], c['title']) for c in cards],
         'preview': [{'wid': c['wid'], 'mode': c['mode'], 'reason': c['reason'],
                      'level': c['level'], 'title': c['title'], 'source': c['source'],
                      'edition': c['edition'], 'matched': c['matched'], 'modeReason': c['why']['mode'],
                      'winner': c['why']['winner']} for c in cards],
-        'warnings': warnings,
+        'warnings': selected['warnings'],
     }
 
 
-def _snapshot_fingerprint(snapshot):
-    source = {
-        'pref_rev': snapshot['pref_rev'], 'max_run': snapshot['max_run'],
-        'receipt_seq': snapshot['receipt_seq'],
-        'works': [[w['wid'], w['vid'], w['revision'], w['status'], w['digest']] for w in snapshot['works']],
-    }
-    return hashlib.sha256(_canonical(source).encode('utf-8')).hexdigest()
+def _validate_guide(guide, *, vid, reason):
+    if not isinstance(guide, dict) or set(guide) != GUIDE_KEYS:
+        raise ValueError('invalid_guide')
+    origin = guide['origin']
+    if origin not in ORIGINS:
+        raise ValueError('invalid_origin')
+    if not isinstance(guide['modeReason'], str) or not 1 <= len(guide['modeReason']) <= 32:
+        raise ValueError('invalid_mode_reason')
+    if not isinstance(guide['matches'], list) or len(guide['matches']) > 64:
+        raise ValueError('invalid_matches')
+    for item in guide['matches']:
+        if not isinstance(item, dict):
+            raise ValueError('invalid_matches')
+    blocks = validate_blocks(guide['blocks'], origin=origin, allowed_vids={vid})
+    return {'matches': [dict(m) for m in guide['matches']],
+            'modeReason': guide['modeReason'], 'blocks': blocks, 'origin': origin}
 
 
 def _validate_issue(issue):
@@ -256,71 +378,104 @@ def _validate_issue(issue):
         raise ValueError('invalid_issue')
     if not isinstance(issue.get('day'), str) or len(issue['day']) != 10:
         raise ValueError('invalid_issue')
+    snapshot = issue.get('snapshot')
+    if not isinstance(snapshot, str) or len(snapshot) != 64:
+        raise ValueError('invalid_snapshot')
     cards = issue.get('cards')
     manifest = issue.get('manifest')
     if not isinstance(cards, list) or not isinstance(manifest, dict):
         raise ValueError('invalid_issue')
+    required = {'ruleVersion', 'preview', 'runIds', 'sources', 'status', 'counts',
+                'selectionDigest', 'prefRev', 'snapshot', 'warnings'}
+    if not required.issubset(manifest):
+        raise ValueError('invalid_manifest')
+    if manifest.get('ruleVersion') != 'research-brief-v1':
+        raise ValueError('invalid_manifest')
+    if manifest.get('status') not in ('ok', 'partial'):
+        raise ValueError('invalid_manifest')
+    if manifest.get('snapshot') != snapshot:
+        raise ValueError('invalid_snapshot')
+    if (not isinstance(manifest.get('preview'), list) or not isinstance(manifest.get('runIds'), list)
+            or not isinstance(manifest.get('sources'), list)):
+        raise ValueError('invalid_manifest')
+    if not isinstance(manifest.get('counts'), dict) or manifest['counts'].get('cards') != len(cards):
+        raise ValueError('selection_conflict')
+    if not isinstance(manifest.get('selectionDigest'), str) or len(manifest['selectionDigest']) != 64:
+        raise ValueError('invalid_manifest')
     seen_wid = set()
-    seen_pos = set()
-    for card in cards:
+    prepared = []
+    for index, card in enumerate(cards):
         if not isinstance(card, dict) or card.get('reason') not in REASON_QUEUES:
             raise ValueError('invalid_card')
         if card.get('mode') not in ('deep', 'light', 'news'):
             raise ValueError('invalid_card')
-        if not card.get('wid') or card['wid'] in seen_wid or card.get('pos') in seen_pos:
+        if not isinstance(card.get('wid'), str) or not card['wid'] or card['wid'] in seen_wid:
+            raise ValueError('invalid_card')
+        if not isinstance(card.get('vid'), str) or not card['vid']:
+            raise ValueError('invalid_card')
+        if card.get('pos') != index:
+            raise ValueError('invalid_card')
+        if not isinstance(card.get('why'), dict) or not isinstance(card.get('match'), dict):
             raise ValueError('invalid_card')
         seen_wid.add(card['wid'])
-        seen_pos.add(card.get('pos'))
-    return cards, manifest
+        guide = card['guide'] if 'guide' in card else _default_guide(card)
+        prepared.append((card, _validate_guide(guide, vid=card['vid'], reason=card['reason'])))
+    return prepared, manifest
 
 
 def publish(root, issue, *, delivery_enabled=False, supplement=False):
     """Persist a frozen issue in one write transaction; verify snapshot inside lock."""
-    cards, manifest = _validate_issue(issue)
+    prepared, manifest = _validate_issue(issue)
     iid = issue['iid']
     day = issue['day']
     with write(root) as db:
         existing = db.execute('SELECT day,seq,manifest_json FROM rs_issue WHERE iid=?', (iid,)).fetchone()
         if existing:
             old_manifest = json.loads(existing[2])
-            old_cards = db.execute(
-                'SELECT wid,vid,reason,mode FROM rs_card WHERE iid=? ORDER BY pos', (iid,)).fetchall()
-            new_cards = [(c['wid'], c['vid'], c['reason'], c['mode']) for c in sorted(cards, key=lambda c: c['pos'])]
-            if (existing[0] != day or old_manifest != manifest
-                    or [tuple(r) for r in old_cards] != new_cards):
+            old_cards = [tuple(row) for row in db.execute(
+                'SELECT wid,vid,pos,reason,mode,guide_json FROM rs_card WHERE iid=? ORDER BY pos', (iid,)).fetchall()]
+            new_cards = [(c['wid'], c['vid'], c['pos'], c['reason'], c['mode'], _canonical(g))
+                         for c, g in prepared]
+            if existing[0] != day or old_manifest != manifest or old_cards != new_cards:
                 raise ValueError('issue_conflict')
             return {'iid': iid, 'day': existing[0], 'seq': existing[1]}
-        # Recompute fingerprint inside the write lock; if anything changed, rebuild required.
-        current = _snapshot_fingerprint(_load_snapshot(root))
-        if manifest.get('snapshot') and manifest['snapshot'] != current:
+        latest_rev, latest_prefs = _load_prefs(db)
+        current = _fingerprint(db, day, latest_rev, latest_prefs)
+        if manifest['snapshot'] != current:
             raise ValueError('snapshot_changed')
-        if manifest.get('status') not in ('ok', 'partial') or manifest.get('ruleVersion') != 'research-brief-v1':
-            raise ValueError('invalid_manifest')
-        if 'counts' not in manifest or manifest['counts'].get('cards') != len(cards):
+        pref_rev = manifest.get('prefRev')
+        if pref_rev is not None and not db.execute('SELECT 1 FROM rs_pref WHERE rev=?', (pref_rev,)).fetchone():
+            raise ValueError('missing_pref')
+        _rev, prefs = _load_prefs(db, pref_rev)
+        expected = _select(db, day, prefs)
+        if (manifest.get('counts') != expected['counts']
+                or manifest.get('preview') != expected['preview']
+                or manifest.get('selectionDigest') != expected['selectionDigest']
+                or manifest.get('runIds') != expected['runIds']
+                or manifest.get('sources') != expected['sources']
+                or manifest.get('status') != expected['status']
+                or manifest.get('warnings') != expected['warnings']):
             raise ValueError('selection_conflict')
-        signatures = issue.get('_card_signatures')
-        if signatures is not None and list(signatures) != [(c['wid'], c['vid'], c['reason'], c['mode'], c['title']) for c in cards]:
+        if len(prepared) != len(expected['cards']):
             raise ValueError('selection_conflict')
-        expected = _expected_selection(db, manifest.get('prefRev'), manifest.get('snapshot'), day)
-        if expected is not None:
-            if manifest.get('counts') != expected['counts'] or manifest.get('preview') != expected['preview']:
+        for (card, _guide), want in zip(prepared, expected['cards']):
+            for field in ('wid', 'vid', 'pos', 'reason', 'mode', 'title', 'source', 'level', 'status', 'edition'):
+                if card.get(field) != want.get(field):
+                    raise ValueError('selection_conflict')
+            if card.get('matched') != want.get('matched'):
                 raise ValueError('selection_conflict')
-            if manifest.get('selectionDigest') != expected['selectionDigest']:
+            row = db.execute('SELECT wid FROM rs_version WHERE vid=?', (card['vid'],)).fetchone()
+            if row is None or row[0] != card['wid']:
                 raise ValueError('selection_conflict')
         row = db.execute('SELECT coalesce(max(seq),0) FROM rs_issue WHERE day=?', (day,)).fetchone()
         if row[0] > 0 and not supplement:
             raise ValueError('issue_exists')
         seq = row[0] + 1
-        pref_rev = issue.get('prefRev')
-        if pref_rev is not None and not db.execute('SELECT 1 FROM rs_pref WHERE rev=?', (pref_rev,)).fetchone():
-            raise ValueError('missing_pref')
         db.execute('''INSERT INTO rs_issue(iid,day,seq,pref_rev,created,manifest_json)
             VALUES(?,?,?,?,?,?)''',
             (iid, day, seq, pref_rev, datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
              _canonical(manifest)))
-        for card in cards:
-            guide = card.get('guide') or {'matches': card['why'].get('matched', []) if card.get('why') else [],
-                                          'modeReason': card['reason'], 'blocks': [], 'origin': 'rule'}
+        for (card, guide) in prepared:
             db.execute('''INSERT INTO rs_card(iid,wid,vid,pos,reason,mode,guide_json)
                 VALUES(?,?,?,?,?,?,?)''',
                 (iid, card['wid'], card['vid'], card['pos'], card['reason'], card['mode'], _canonical(guide)))
@@ -329,98 +484,12 @@ def publish(root, issue, *, delivery_enabled=False, supplement=False):
     return {'iid': iid, 'day': day, 'seq': seq}
 
 
-def _expected_selection(db, pref_rev, snapshot_value, day):
-    """Recompute the deterministic selection from the locked transaction state."""
-    if pref_rev is None:
-        pref = None
-    else:
-        row = db.execute('SELECT config_json FROM rs_pref WHERE rev=?', (pref_rev,)).fetchone()
-        if row is None:
-            return None
-        pref = json.loads(row[0])
-    # Read-side snapshot inside the same connection is not available through
-    # build_issue without opening a second connection; derive expected cards
-    # from stored versions/preferences using the same pure functions.
-    from .evidence import classify as _classify, eligible as _eligible
-    from .rank import blend as _blend, sort_key as _skey
-    from .repository import _current_version
-    prefs = pref if pref is not None else DEFAULT_PREFS
-    interests = [dict(i) for i in prefs.get('interests', [])]
-    mix = prefs.get('mix', [0, 0, 100])
-    limit = prefs.get('limit', 10)
-    rows = db.execute('SELECT wid,kind FROM rs_work ORDER BY wid').fetchall()
-    queues = {r: [] for r in REASON_QUEUES}
-    records = {}
-    notices = {}
-    for wid, edition, basis in db.execute('''SELECT dv.wid, sv.edition, r.basis FROM rs_relation r
-            JOIN rs_version sv ON sv.vid=r.src JOIN rs_version dv ON dv.vid=r.dst WHERE r.kind='corrects' '''):
-        kind = 'retraction' if 'retraction' in basis else 'correction' if 'correction' in basis else 'unknown'
-        notices.setdefault(wid, set()).add(kind)
-    for wid, kind in rows:
-        current = _current_version(db, wid)
-        if current is None:
-            continue
-        def _level_ok(row):
-            return row[3] == 'full' or (row[3] == 'abstract' and bool((json.loads(row[5]) or {}).get('abstract')))
-        if not _level_ok(current):
-            candidate_rows = [r for r in db.execute('''SELECT vid,edition,revision,level,status,payload_json,digest
-                FROM rs_version WHERE wid=? AND status='active' ''', (wid,)).fetchall() if _level_ok(r)]
-            if candidate_rows:
-                candidate_rows.sort(key=lambda r: ({'full': 0, 'abstract': 1, 'citation': 2}[r[3]], -r[2], r[0]))
-                current = candidate_rows[0]
-        vid, ed, revision, level, status, payload_json, digest = current
-        payload = json.loads(payload_json)
-        notice_set = notices.get(wid, set())
-        if 'retraction' in notice_set:
-            status = 'withdrawn'
-        record = {
-            'wid': wid, 'vid': vid, 'edition': ed, 'level': level, 'status': status,
-            'type': payload.get('type'), 'title': payload.get('title'),
-            'abstract': payload.get('abstract'), 'published': payload.get('published'),
-            'updated': payload.get('updated'), 'source': payload.get('source'),
-            'rights': payload.get('rights') or {}, 'trusted_source': True,
-            'method': bool((payload.get('metadata') or {}).get('method')),
-            'relevance': 0, 'payload': payload,
-        }
-        if not _eligible(record, for_brief=True):
-            continue
-        hits = match(record, interests)
-        verdict = _classify(record, hits, [])
-        reason_ids = [r for r in ('direct', 'bridge', 'explore') if verdict[r]]
-        record['verdict'] = {'direct': 'direct' in reason_ids, 'bridge': 'bridge' in reason_ids,
-                             'explore': 'explore' in reason_ids, 'reasons': reason_ids}
-        from .policy import choose_mode
-        direct_items = [item for item in interests if item['id'] in hits]
-        mode, _winner = choose_mode('paper', None, direct_items)
-        record['mode'] = 'news' if (kind == 'news' or record['type'] == 'news') else mode
-        records[wid] = record
-        for reason in REASON_QUEUES:
-            if record['verdict'][reason]:
-                queues[reason].append(wid)
-    for reason in REASON_QUEUES:
-        queues[reason].sort(key=lambda wid: _skey(records[wid]))
-    chosen = _blend([queues[r] for r in REASON_QUEUES], mix, limit)
-    preview = []
-    reason_summary = []
-    for wid, idx in chosen:
-        rec = records[wid]
-        preview.append({'wid': wid, 'mode': rec['mode'], 'reason': REASON_QUEUES[idx],
-                        'level': rec['level'], 'title': rec['title']})
-        reason_summary.append({'wid': wid, 'vid': rec['vid'], 'reason': REASON_QUEUES[idx], 'mode': rec['mode']})
-    counts = {'cards': len(preview), 'news': sum(1 for c in preview if c['mode'] == 'news'),
-              'papers': sum(1 for c in preview if c['mode'] != 'news')}
-    return {
-        'counts': counts, 'preview': preview,
-        'selectionDigest': hashlib.sha256(_canonical(reason_summary).encode('utf-8')).hexdigest(),
-    }
-
-
 def issue_warnings(root, iid):
     """Return current retraction/correction warnings for a published issue's cards."""
-    notices = _notice_map(root)
     with closing(connect(root)) as db:
         db.execute('BEGIN')
         try:
+            notices = _notice_rows(db)
             cards = db.execute('SELECT wid,vid FROM rs_card WHERE iid=? ORDER BY pos', (iid,)).fetchall()
         finally:
             db.execute('ROLLBACK')
@@ -438,10 +507,8 @@ def publish_error(root, day):
     with closing(connect(root)) as db:
         db.execute('BEGIN')
         try:
-            failed = db.execute(
-                "SELECT count(*) FROM rs_run WHERE status='failed'").fetchone()[0]
-            usable = db.execute(
-                "SELECT iid,day FROM rs_issue ORDER BY day DESC, seq DESC LIMIT 1").fetchone()
+            failed = db.execute("SELECT count(*) FROM rs_run WHERE status='failed'").fetchone()[0]
+            usable = db.execute("SELECT iid,day FROM rs_issue ORDER BY day DESC, seq DESC LIMIT 1").fetchone()
         finally:
             db.execute('ROLLBACK')
     return {

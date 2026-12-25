@@ -99,11 +99,15 @@ def prepare_run(source, scope, pages, window, rid, clock, *, truncated=False):
     page_count = len(pages)
     failed_pages = 0
     total_reported = 0
+    pending_pages = 0
     for page_index, page in enumerate(pages, 1):
         if not isinstance(page, dict):
             raise ValueError('invalid_page')
         if page.get('failed'):
             failed_pages += 1
+            blocking += 1
+        if page.get('next_hint') not in (None, ''):
+            pending_pages += 1
         for position, raw in enumerate(page.get('candidates') or [], 1):
             total_reported += 1
             try:
@@ -112,6 +116,11 @@ def prepare_run(source, scope, pages, window, rid, clock, *, truncated=False):
                 rejected += 1
                 blocking += 1
                 issues.append([page_index, 'invalid_candidate'])
+                continue
+            if candidate['source'] != source:
+                rejected += 1
+                blocking += 1
+                issues.append([page_index, 'source_mismatch'])
                 continue
             digest = _candidate_digest(candidate)
             seen = by_edition.get(candidate['edition'])
@@ -130,30 +139,42 @@ def prepare_run(source, scope, pages, window, rid, clock, *, truncated=False):
             rejected += 1
             blocking += 1
             issues.append([page_index, 'source_issue'])
-    if page_count > 0 and failed_pages == page_count:
+    last_hint = bool(page_count) and pages[-1].get('next_hint') not in (None, '')
+    incomplete = bool(truncated) or last_hint
+    if page_count == 0 or failed_pages == page_count:
         status = 'failed'
-    elif failed_pages or blocking or truncated:
+    elif accepted == 0 and (blocking or incomplete):
+        status = 'failed'
+    elif blocking or incomplete:
         status = 'partial'
     else:
         status = 'ok'
     capped_issues = issues[:100]
     report = {
         'pages': page_count, 'accepted': accepted, 'rejected': rejected,
-        'issues': capped_issues, 'issueCount': len(issues), 'truncated': bool(truncated),
+        'issues': capped_issues, 'issueCount': len(issues), 'truncated': bool(truncated) or last_hint,
     }
     digest_source = {
         'format': 'research-run-v1', 'source': source, 'scope': scope,
         'window': window, 'rid': rid, 'status': status,
         'items': [entry['digest'] for entry in candidates],
-        'issues': issues, 'truncated': bool(truncated),
+        'issues': issues, 'truncated': bool(truncated) or last_hint,
     }
     digest = hashlib.sha256(_canonical(digest_source).encode('utf-8')).hexdigest()
     watermark = window['to'] if status == 'ok' else None
+    internal = {}
+    for entry in candidates:
+        candidate = entry['candidate']
+        payload = candidate.get('payload') or {}
+        meta = payload.get('metadata') or {}
+        if isinstance(meta, dict) and meta:
+            internal[candidate['edition']] = meta
     return {
         'rid': rid, 'source': source, 'scope': scope, 'window': dict(window),
         'started': started, 'ended': _now_iso(clock), 'status': status,
         'watermark': watermark, 'digest': digest, 'report': report,
         'issues': issues,
+        'internal': internal,
         'candidates': [entry['candidate'] for entry in candidates],
         'candidateDigests': {entry['candidate']['edition']: entry['digest'] for entry in candidates},
     }

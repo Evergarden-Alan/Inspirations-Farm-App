@@ -35,7 +35,12 @@ class FeedUpgrade(unittest.TestCase):
             db.execute("INSERT INTO schedule_receipt VALUES('op123','d',1,'r','create','2026-11-30T00:00:00Z')")
             db.commit()
             before3 = inventory(db, 3)
-        b3 = self.base / 'b3'; b3.mkdir(mode=0o700)
+        # Round-2 contract: an existing backup directory is rejected, never deleted.
+        existing = self.base / 'b3'; existing.mkdir(mode=0o700)
+        with self.assertRaises((FileExistsError, StoreError)):
+            upgrade_feed_commands(v3, existing, self.base / 'v4x')
+        self.assertTrue(existing.exists())
+        b3 = self.base / 'b3-new'
         v4 = self.base / 'v4'
         upgrade_feed_commands(v3, b3, v4)
         with closing(connect(v4, version=4)) as db:

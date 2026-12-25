@@ -53,29 +53,59 @@ def _upgrade_feed_copy(db):
         raise ValueError('migration_mismatch')
 
 
-def upgrade_copy(source, backup_dir, target, *, old, new, migrate):
-    from .store import _db_path
-    source = Path(source); backup_dir = Path(backup_dir); target = Path(target)
-    if not target.is_absolute():
+def _canonical_private_dir(path, *, must_exist):
+    path = Path(path)
+    if not path.is_absolute() or path.resolve() != path:
         raise StoreError('invalid_target')
-    _check_root_path(source)
-    with closing(_open(_db_path(source), 'ro', 1.0)) as db:
+    if must_exist:
+        _check_root_path(path)
+    else:
+        parent = path.parent
+        if not parent.is_absolute() or parent.resolve() != parent:
+            raise StoreError('invalid_target')
+        _check_root_path(parent)
+    return path
+
+
+def _overlapping(a, b):
+    return a == b or a in b.parents or b in a.parents
+
+
+def _preflight_upgrade(source, backup_dir, target, old):
+    """Validate all paths and the source before creating any output."""
+    source = _canonical_private_dir(source, must_exist=True)
+    backup_dir = _canonical_private_dir(backup_dir, must_exist=False)
+    target = _canonical_private_dir(target, must_exist=False)
+    for first, second, code in (
+            (source, backup_dir, 'overlapping_paths'),
+            (source, target, 'overlapping_paths'),
+            (backup_dir, target, 'overlapping_paths')):
+        if _overlapping(first, second):
+            raise StoreError(code)
+    for path in (backup_dir, target):
+        if path.exists() or path.is_symlink():
+            if path == target:
+                raise FileExistsError('target_exists')
+            raise FileExistsError('backup_exists')
+    from .store import _db_path
+    path = _db_path(source)
+    with closing(_open(path, 'ro', 1.0)) as db:
         verify_version(db, old)
         if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
             raise StoreError('integrity_check_failed')
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise StoreError('foreign_key_check_failed')
-    if backup_dir.exists():
-        if any(backup_dir.iterdir()):
-            raise FileExistsError('backup_exists')
-        backup_dir.rmdir()
-    snapshot_dir = backup_dir
-    _copy(source, snapshot_dir, old)
+    return source, backup_dir, target
+
+
+def upgrade_copy(source, backup_dir, target, *, old, new, migrate):
+    source, backup_dir, target = _preflight_upgrade(source, backup_dir, target, old)
+    _copy(source, backup_dir, old)
     if target.exists() or target.is_symlink():
         raise FileExistsError('target_exists')
     with TemporaryDirectory(dir=target.parent) as scratch:
         stage = Path(scratch) / 'stage'
-        _copy(snapshot_dir, stage, old)
+        _copy(backup_dir, stage, old)
         with closing(_open(stage / DB, 'rw', 1.0)) as db:
             db.execute('BEGIN IMMEDIATE')
             try:

@@ -75,9 +75,12 @@ class BuildIssueTest(IssueFixture):
         self.assertEqual(preprint['mode'], 'deep')
         # Published Crossref version shares work with preprint -> one card only.
         self.assertEqual(len([c for c in issue['cards'] if 'Working Memory' in c['title']]), 1)
-        # All three independent MIT news items are shown as news cards, not papers.
+        # Two independent MIT news items are news cards; the linked report is an
+        # auxiliary source on the paper card instead of a second research card.
         news_cards = [c for c in issue['cards'] if c['mode'] == 'news']
-        self.assertEqual(len(news_cards), 3)
+        self.assertEqual(len(news_cards), 2)
+        paper_card = next(c for c in issue['cards'] if c['title'] == 'Working Memory and Proof Search')
+        self.assertEqual([a['title'] for a in paper_card['auxiliary']], ['Second report on the same paper'])
         for card in news_cards:
             self.assertEqual(card['level'], 'citation')
         # Citation-only paper never enters the brief.

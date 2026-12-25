@@ -82,6 +82,13 @@ def pmid_key(raw):
     return str(number)
 
 
+def notification_kind(notice):
+    if not isinstance(notice, dict) or notice.get('verified') is not True:
+        return 'unknown'
+    kind = notice.get('kind')
+    return kind if kind in ('correction', 'retraction') else 'unknown'
+
+
 def news_key(source, guid):
     if not isinstance(source, str) or not _NEWS_SOURCE.fullmatch(source):
         raise ValueError('invalid_news_source')

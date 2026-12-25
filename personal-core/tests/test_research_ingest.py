@@ -71,7 +71,7 @@ class PrepareRunTest(unittest.TestCase):
     def test_all_bad_or_failed_is_failed_and_empty_ok_is_ok(self):
         bad = cand((('arxiv', '2612.00001'),), 'arxiv:2612.00001v1', 'A')
         broken = dict(bad, edition='not-an-edition')
-        self.assertEqual(self.build([page([broken])])['status'], 'partial')
+        self.assertEqual(self.build([page([broken])])['status'], 'failed')
         empty = self.build([page([])])
         self.assertEqual(empty['status'], 'ok')
         self.assertEqual(empty['report']['accepted'], 0)
@@ -146,16 +146,21 @@ class IngestTest(unittest.TestCase):
                       source='crossref', level='citation',
                       relations=(('corrects', ('doi', '10.5555/example.123')),),
                       metadata={'notifications': [{'kind': 'retraction', 'target': '10.5555/example.123', 'basis': 'crossref:update-to', 'verified': True}]})
-        result = ingest(self.root, self.batch([page([preprint, published, notice])], source='arxiv'))
-        self.assertEqual(result['accepted'], 3)
+        # P2: a batch may only contain candidates of its own trusted source.
+        first = ingest(self.root, self.batch([page([preprint])], rid='rid-preprint', source='arxiv'))
+        second = ingest(self.root, self.batch([page([published])], rid='rid-published', source='crossref',
+                                              window={'from': '2026-12-18', 'to': '2026-12-26'}))
+        third = ingest(self.root, self.batch([page([notice])], rid='rid-notice', source='crossref',
+                                             window={'from': '2026-12-18', 'to': '2026-12-27'}))
+        self.assertEqual((first['accepted'], second['accepted'], third['accepted']), (1, 1, 1))
+        # Preprint + published share one work (verified preprint relation); notice is separate.
         works = self.rows('SELECT wid,kind FROM rs_work ORDER BY wid')
-        self.assertEqual(len(works), 2)  # preprint+published share a work; notice is separate
+        self.assertEqual(len(works), 2)
         paper = self.rows("SELECT w.wid FROM rs_work w JOIN rs_key k ON k.wid=w.wid WHERE k.ns='doi' AND k.value='10.5555/example.123'")[0][0]
         notice_wid = self.rows("SELECT w.wid FROM rs_work w JOIN rs_key k ON k.wid=w.wid WHERE k.ns='doi' AND k.value='10.5555/example.124'")[0][0]
         self.assertNotEqual(paper, notice_wid)
         self.assertEqual(self.rows("SELECT count(*) FROM rs_key WHERE ns='arxiv' AND value='2612.00001' AND wid=?", (paper,)), [(1,)])
         relations = self.rows('SELECT kind,basis FROM rs_relation ORDER BY kind')
-        # Preprint and published version now share the same work via keys; no duplicate relation.
         self.assertEqual(self.rows("SELECT count(*) FROM rs_key WHERE ns='doi' AND value='10.5555/example.123' AND wid=?", (paper,)), [(1,)])
         corrects = [basis for kind, basis in relations if kind == 'corrects']
         self.assertEqual(len(corrects), 1)
