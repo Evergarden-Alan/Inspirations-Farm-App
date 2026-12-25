@@ -47,17 +47,17 @@ def _validate_filters(filters):
         q = filters['q'].strip()
         if q:
             out['q'] = q
-    if 'city' in filters and 'unknownCity' in filters:
+    if 'unknownCity' in filters and type(filters['unknownCity']) is not bool:
+        raise FeedError('invalid_input')
+    unknown_city = bool(filters.get('unknownCity'))
+    if 'city' in filters and unknown_city:
         raise FeedError('invalid_input')
     if 'city' in filters:
         if not isinstance(filters['city'], str) or not filters['city'] or len(filters['city']) > 40:
             raise FeedError('invalid_input')
         out['city'] = filters['city']
-    if 'unknownCity' in filters:
-        if type(filters['unknownCity']) is not bool:
-            raise FeedError('invalid_input')
-        if filters['unknownCity']:
-            out['unknownCity'] = True
+    if unknown_city:
+        out['unknownCity'] = True
     if 'due' in filters:
         if filters['due'] not in DUES:
             raise FeedError('invalid_input')
@@ -127,7 +127,11 @@ def page(root, filters, now, cursor=None):
         try:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             snap = _snapshot(db, day, version)
-            offset = offset_for(cursor, snap, norm)
+            try:
+                offset = offset_for(cursor, snap, norm)
+            except ValueError as err:
+                code = str(err)
+                raise FeedError(code if code == 'snapshot_changed' else 'invalid_input') from None
             rows = db.execute(HEADS, {'day': day}).fetchall()
             if len(rows) > 10000:
                 raise FeedError('unavailable')
@@ -184,11 +188,13 @@ def detail(root, item_id, now, snapshot=None):
             db.execute('ROLLBACK')
     job = _job(row, day, intent)
     payload = json.loads(row[2])
+    previous = json.loads(row[9]) if row[9] else None
     ev = json.loads(row[3]) if row[3] else None
     return {
         **job, 'asOfDay': day, 'snapshot': snap, 'sourceUrl': extra[0],
         'verifiedAt': extra[1],
-        'deadlineRaw': payload.get('deadlineRaw'), 'previousDeadlineRaw': None,
+        'deadlineRaw': payload.get('deadlineRaw'),
+        'previousDeadlineRaw': previous.get('deadlineRaw') if previous else None,
         'changedOn': row[11] if row[9] else None,
         'evidence': None if not ev else {
             'reportDay': row[4], 'line': ev.get('line'), 'city': ev.get('city'),

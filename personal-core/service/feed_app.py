@@ -129,10 +129,13 @@ def make_feed_app(root, authorize, clock):
             operation_id = path[len('/v1/feed/operations/'):]
             if not operation_id or '/' in operation_id:
                 return reply(404, {'error': 'receipt_unknown', 'code': 'RECEIPT_UNKNOWN'})
-            validated = canonical(1, {
-                'operationId': operation_id, 'baseRevision': 0, 'sourceRevision': 1,
-                'action': 'save', 'value': True,
-            })
+            try:
+                canonical(1, {
+                    'operationId': operation_id, 'baseRevision': 0, 'sourceRevision': 1,
+                    'action': 'save', 'value': True,
+                })
+            except ValueError:
+                return reply(400, {'error': 'invalid_input', 'code': 'INVALID_INPUT'})
             from contextlib import closing
             from farm_core.store import connect
             with closing(connect(root)) as db:
@@ -152,10 +155,8 @@ def make_feed_app(root, authorize, clock):
                 if set(q) - {'snapshot'}:
                     raise FeedError('invalid_input')
                 snapshot = q.get('snapshot')
-                if snapshot is not None and (len(q['snapshot']) != 1):
+                if snapshot == '':
                     raise FeedError('invalid_input')
-                if snapshot is not None:
-                    snapshot = snapshot[0]
                 return reply(200, detail(root, int(item_str), clock(), snapshot))
             except FeedError as err:
                 status = {'invalid_input': 400, 'too_large': 413, 'snapshot_changed': 409,
@@ -183,7 +184,7 @@ def _write(env, reply, root, scopes, path, kind, clock):
         body = _body(env)
         if not isinstance(body, dict):
             raise FeedError('invalid_input')
-        if kind == 'state' and body.get('action') not in ('save', 'read', 'intent', 'position'):
+        if kind == 'state' and body.get('action') not in ('save', 'read', 'intent'):
             raise FeedError('invalid_input')
         if kind == 'positions' and body.get('action') != 'position':
             raise FeedError('invalid_input')

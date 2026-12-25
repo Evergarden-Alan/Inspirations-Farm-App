@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { validateFeedDetail, validateFeedPage, validateFeedReceipt } from "./feed-contract";
 
-export type FeedAdapter = (path: string, init: { method: string; body?: unknown; signal?: AbortSignal }) => Promise<Response>;
+export type FeedAdapter = (path: string, init: { method: string; body?: unknown; rawBody?: string; signal?: AbortSignal }) => Promise<Response>;
 
 export interface FeedDeps {
   guard: (request: NextRequest) => Response | null;
@@ -10,6 +10,7 @@ export interface FeedDeps {
   adapter?: FeedAdapter;
   readTokenConfigured?: boolean;
   writeTokenConfigured?: boolean;
+  budgetMs?: number;
 }
 
 const MAX_BODY = 4096;
@@ -37,13 +38,14 @@ export function envFeedAdapter(): FeedAdapter | undefined {
     const write = init.method !== "GET";
     const token = write ? writeToken : readToken;
     if (!token) throw new Error("unconfigured");
+    const body = init.rawBody !== undefined ? init.rawBody : init.body === undefined ? undefined : JSON.stringify(init.body);
     return fetch(`${base}${path}`, {
       method: init.method,
       headers: {
-        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         Authorization: `Bearer ${token}`,
       },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      body,
       signal: init.signal,
       redirect: "error",
       cache: "no-store",
@@ -53,8 +55,8 @@ export function envFeedAdapter(): FeedAdapter | undefined {
 
 type Target = { kind: "list" } | { kind: "detail"; itemId: string } | { kind: "receipt"; operationId: string };
 
-function queryString(url: URL): string {
-  const allowed = ["view", "group", "intent", "sort", "q", "city", "unknownCity", "due", "limit", "cursor", "snapshot"];
+function queryString(url: URL, extraAllowed: string[] = []): string {
+  const allowed = ["view", "group", "intent", "sort", "q", "city", "unknownCity", "due", "limit", "cursor", ...extraAllowed];
   const out = new URLSearchParams();
   for (const key of allowed) {
     const values = url.searchParams.getAll(key);
@@ -64,6 +66,7 @@ function queryString(url: URL): string {
   for (const key of url.searchParams.keys()) {
     if (!allowed.includes(key)) throw new Error("invalid_input");
   }
+  if (out.has("city") && out.has("unknownCity")) throw new Error("invalid_input");
   const view = out.get("view") ?? "brief";
   const views = ["brief", "all", "today", "saved", "later"];
   if (!views.includes(view)) throw new Error("invalid_input");
@@ -93,15 +96,16 @@ function validItemId(value: string): boolean {
   return value.length < 19 || (value.length === 19 && value <= "9223372036854775807");
 }
 
-async function forward(adapter: FeedAdapter, path: string, method: string, body: unknown, validate: (x: unknown) => unknown, signal?: AbortSignal) {
+async function forward(adapter: FeedAdapter, path: string, method: string, body: unknown, validate: (x: unknown) => unknown, signal?: AbortSignal, budgetMs?: number, rawBody?: string) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), method === "POST" ? 3000 : 1500);
+  const budget = budgetMs ?? (method === "POST" ? 3000 : 1500);
+  const timer = setTimeout(() => controller.abort(), budget);
   const aborted = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(new Error("unavailable")), { once: true });
   });
   try {
     if (signal?.aborted) throw new Error("unavailable");
-    const res = await Promise.race([adapter(path, { method, body, signal: controller.signal }), aborted]);
+    const res = await Promise.race([adapter(path, { method, body, rawBody, signal: controller.signal }), aborted]);
     const text = await Promise.race([res.text(), aborted]);
     if (new TextEncoder().encode(text).length > 131072) throw new Error("unavailable");
     let data: unknown;
@@ -141,20 +145,24 @@ export async function handleFeedRead(
       const code = (error as Error).message;
       return json(code === "too_large" ? 413 : 400, { ok: false, code: code === "too_large" ? "TOO_LARGE" : "INVALID_INPUT" });
     }
-    return forward(adapter, `/v1/feed${query ? `?${query}` : ""}`, "GET", undefined, validateFeedPage, request.signal);
+    return forward(adapter, `/v1/feed${query ? `?${query}` : ""}`, "GET", undefined, validateFeedPage, request.signal, deps.budgetMs);
   }
   if (target.kind === "detail") {
     if (!validItemId(target.itemId)) return json(404, { ok: false, code: "ITEM_NOT_FOUND" });
     let search = "";
     try {
-      search = queryString(request.nextUrl);
+      search = queryString(request.nextUrl, ["snapshot"]);
     } catch {
       return json(400, { ok: false, code: "INVALID_INPUT" });
     }
-    return forward(adapter, `/v1/feed/${target.itemId}${search ? `?${search}` : ""}`, "GET", undefined, validateFeedDetail, request.signal);
+    const snapshot = request.nextUrl.searchParams.get("snapshot");
+    if (snapshot !== null && (request.nextUrl.searchParams.getAll("snapshot").length !== 1 || !/^[a-f0-9]{64}$/.test(snapshot))) {
+      return json(400, { ok: false, code: "INVALID_INPUT" });
+    }
+    return forward(adapter, `/v1/feed/${target.itemId}${search ? `?${search}` : ""}`, "GET", undefined, validateFeedDetail, request.signal, deps.budgetMs);
   }
   if (!/^[A-Za-z0-9_-]{16,80}$/.test(target.operationId)) return json(400, { ok: false, code: "INVALID_INPUT" });
-  return forward(adapter, `/v1/feed/operations/${encodeURIComponent(target.operationId)}`, "GET", undefined, validateFeedReceipt, request.signal);
+  return forward(adapter, `/v1/feed/operations/${encodeURIComponent(target.operationId)}`, "GET", undefined, validateFeedReceipt, request.signal, deps.budgetMs);
 }
 
 export async function handleFeedWrite(
@@ -179,10 +187,39 @@ export async function handleFeedWrite(
     return json(400, { ok: false, code: "INVALID_INPUT" });
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return json(400, { ok: false, code: "INVALID_INPUT" });
-  const action = (body as { action?: unknown }).action;
-  if (target.kind === "positions" && action !== "position") return json(400, { ok: false, code: "INVALID_INPUT" });
-  if (target.kind === "state" && !["save", "read", "intent", "position"].includes(action as string)) {
+  const keys = Object.keys(body).sort();
+  if (keys.length !== 5 || keys.join(",") !== "action,baseRevision,operationId,sourceRevision,value") {
     return json(400, { ok: false, code: "INVALID_INPUT" });
   }
-  return forward(adapter, `/v1/feed/${target.itemId}/${target.kind}`, "POST", body, (data) => validateFeedReceipt(data), request.signal);
+  const record = body as Record<string, unknown>;
+  const action = record.action;
+  if (target.kind === "positions" && action !== "position") return json(400, { ok: false, code: "INVALID_INPUT" });
+  if (target.kind === "state" && !["save", "read", "intent"].includes(action as string)) {
+    return json(400, { ok: false, code: "INVALID_INPUT" });
+  }
+  if (typeof record.operationId !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(record.operationId)) {
+    return json(400, { ok: false, code: "INVALID_INPUT" });
+  }
+  if (!Number.isSafeInteger(record.baseRevision) || !Number.isSafeInteger(record.sourceRevision)) {
+    return json(400, { ok: false, code: "INVALID_INPUT" });
+  }
+  const operationId = record.operationId;
+  return forward(
+    adapter,
+    `/v1/feed/${target.itemId}/${target.kind}`,
+    "POST",
+    body,
+    (data) => {
+      const receipt = validateFeedReceipt(data);
+      if (receipt.operationId !== operationId || receipt.itemId !== target.itemId) throw new Error("invalid_receipt");
+      if (action === "position" && !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(receipt.positionId ?? "")) {
+        throw new Error("invalid_receipt");
+      }
+      if (action !== "position" && receipt.positionId !== null) throw new Error("invalid_receipt");
+      return receipt;
+    },
+    request.signal,
+    deps.budgetMs,
+    text
+  );
 }
